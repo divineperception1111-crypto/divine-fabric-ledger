@@ -1,0 +1,25 @@
+export type MaterialRow = {
+  id: string;
+  name: string;
+  category: string;
+  supplier: string | null;
+  invoice_id: string | null;
+  purchase_date: string | null;
+  color: string | null;
+  quantity: number;
+  unit: string;
+  width_cm: number | null;
+  length_m: number | null;
+  cost_per_m: number | null;
+  total_cost: number;
+  area_cm2: number | null;
+  cost_per_cm: number | null;
+  cost_per_cm2: number | null;
+  image_path: string | null;
+  notes: string | null;
+  for_stash: boolean;
+  stash_status: string;
+  stash_pushed_at: string | null;
+  created_at: string;
+  invoices: { invoice_number: string; vendor_name: string; invoice_date: string } | null;
+};

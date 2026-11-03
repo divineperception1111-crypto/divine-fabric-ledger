@@ -1,0 +1,4 @@
+create policy "authenticated read invoice docs" on storage.objects for select to authenticated using (bucket_id in ('invoice-docs','material-images'));
+create policy "authenticated upload docs" on storage.objects for insert to authenticated with check (bucket_id in ('invoice-docs','material-images'));
+create policy "authenticated update docs" on storage.objects for update to authenticated using (bucket_id in ('invoice-docs','material-images')) with check (bucket_id in ('invoice-docs','material-images'));
+create policy "authenticated delete docs" on storage.objects for delete to authenticated using (bucket_id in ('invoice-docs','material-images'));
