@@ -14,7 +14,211 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      invoice_items: {
+        Row: {
+          cgst: number
+          description: string
+          gst_rate: number
+          hsn: string | null
+          id: string
+          igst: number
+          invoice_id: string
+          quantity: number
+          rate: number
+          sgst: number
+          taxable_amount: number
+          total: number
+          unit: string
+        }
+        Insert: {
+          cgst?: number
+          description: string
+          gst_rate?: number
+          hsn?: string | null
+          id?: string
+          igst?: number
+          invoice_id: string
+          quantity?: number
+          rate?: number
+          sgst?: number
+          taxable_amount?: number
+          total?: number
+          unit?: string
+        }
+        Update: {
+          cgst?: number
+          description?: string
+          gst_rate?: number
+          hsn?: string | null
+          id?: string
+          igst?: number
+          invoice_id?: string
+          quantity?: number
+          rate?: number
+          sgst?: number
+          taxable_amount?: number
+          total?: number
+          unit?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "invoice_items_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
+            referencedRelation: "invoices"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      invoices: {
+        Row: {
+          cgst: number
+          created_at: string
+          doc_type: string
+          file_path: string | null
+          id: string
+          igst: number
+          invoice_date: string
+          invoice_number: string
+          itc_eligible: boolean
+          notes: string | null
+          order_ref: string | null
+          other_charges: number
+          place_of_supply: string | null
+          sgst: number
+          source: string | null
+          taxable_amount: number
+          total: number
+          vendor_gstin: string | null
+          vendor_name: string
+        }
+        Insert: {
+          cgst?: number
+          created_at?: string
+          doc_type?: string
+          file_path?: string | null
+          id?: string
+          igst?: number
+          invoice_date: string
+          invoice_number: string
+          itc_eligible?: boolean
+          notes?: string | null
+          order_ref?: string | null
+          other_charges?: number
+          place_of_supply?: string | null
+          sgst?: number
+          source?: string | null
+          taxable_amount?: number
+          total?: number
+          vendor_gstin?: string | null
+          vendor_name: string
+        }
+        Update: {
+          cgst?: number
+          created_at?: string
+          doc_type?: string
+          file_path?: string | null
+          id?: string
+          igst?: number
+          invoice_date?: string
+          invoice_number?: string
+          itc_eligible?: boolean
+          notes?: string | null
+          order_ref?: string | null
+          other_charges?: number
+          place_of_supply?: string | null
+          sgst?: number
+          source?: string | null
+          taxable_amount?: number
+          total?: number
+          vendor_gstin?: string | null
+          vendor_name?: string
+        }
+        Relationships: []
+      }
+      materials: {
+        Row: {
+          area_cm2: number | null
+          category: string
+          color: string | null
+          cost_per_cm: number | null
+          cost_per_cm2: number | null
+          cost_per_m: number | null
+          created_at: string
+          for_stash: boolean
+          id: string
+          image_path: string | null
+          invoice_id: string | null
+          length_m: number | null
+          name: string
+          notes: string | null
+          purchase_date: string | null
+          quantity: number
+          stash_pushed_at: string | null
+          stash_status: string
+          supplier: string | null
+          total_cost: number
+          unit: string
+          width_cm: number | null
+        }
+        Insert: {
+          area_cm2?: number | null
+          category?: string
+          color?: string | null
+          cost_per_cm?: number | null
+          cost_per_cm2?: number | null
+          cost_per_m?: number | null
+          created_at?: string
+          for_stash?: boolean
+          id?: string
+          image_path?: string | null
+          invoice_id?: string | null
+          length_m?: number | null
+          name: string
+          notes?: string | null
+          purchase_date?: string | null
+          quantity?: number
+          stash_pushed_at?: string | null
+          stash_status?: string
+          supplier?: string | null
+          total_cost?: number
+          unit?: string
+          width_cm?: number | null
+        }
+        Update: {
+          area_cm2?: number | null
+          category?: string
+          color?: string | null
+          cost_per_cm?: number | null
+          cost_per_cm2?: number | null
+          cost_per_m?: number | null
+          created_at?: string
+          for_stash?: boolean
+          id?: string
+          image_path?: string | null
+          invoice_id?: string | null
+          length_m?: number | null
+          name?: string
+          notes?: string | null
+          purchase_date?: string | null
+          quantity?: number
+          stash_pushed_at?: string | null
+          stash_status?: string
+          supplier?: string | null
+          total_cost?: number
+          unit?: string
+          width_cm?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "materials_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
+            referencedRelation: "invoices"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       [_ in never]: never
