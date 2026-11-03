@@ -104,7 +104,6 @@ function InvoicesPage() {
   const saveFn = useServerFn(saveInvoice);
   const parseFn = useServerFn(parseInvoiceFile);
   const queryClient = useQueryClient();
-  const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
 
   const { data: invoices } = useQuery({ queryKey: ["invoices"], queryFn: listInvoicesFn });
@@ -517,8 +516,6 @@ function InvoicesPage() {
       <p className="mt-3 text-xs font-bold text-muted-foreground">
         Click a vendor to open the full invoice, GST breakdown and the original document.
       </p>
-      {/* router keeps the tree fresh after deletes */}
-      {void router}
     </main>
   );
 }
