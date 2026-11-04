@@ -12,16 +12,12 @@ import { dateLabel, inr } from "@/lib/format";
 export const Route = createFileRoute("/_authenticated/materials")({
   head: () => ({
     meta: [
-      {
-        title: "Raw materials — Divine Perception 11:11",
-        description: "Fabrics, elastics and dyes with meters, images and one-tap stash transfer.",
-        property: [
-          { property: "og:title", content: "Raw materials — Divine Perception 11:11" },
-          { property: "og:description", content: "Fabrics, elastics and dyes, stash-ready." },
-          { property: "og:type", content: "website" },
-        ],
-        name: [{ name: "twitter:card", content: "summary_large_image" }],
-      },
+      { title: "Raw materials — Divine Perception 11:11" },
+      { description: "Fabrics, elastics and dyes with meters, images and one-tap stash transfer." },
+      { property: "og:title", content: "Raw materials — Divine Perception 11:11" },
+      { property: "og:description", content: "Fabrics, elastics and dyes, stash-ready." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   component: MaterialsPage,

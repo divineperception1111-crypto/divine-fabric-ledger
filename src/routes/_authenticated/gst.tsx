@@ -9,16 +9,12 @@ import { dateLabel, inr, monthLabel } from "@/lib/format";
 export const Route = createFileRoute("/_authenticated/gst")({
   head: () => ({
     meta: [
-      {
-        title: "Monthly GST — Divine Perception 11:11",
-        description: "Month-wise GST breakdown with HSN summary, vendor GSTINs and CSV export.",
-        property: [
-          { property: "og:title", content: "Monthly GST — Divine Perception 11:11" },
-          { property: "og:description", content: "Month-wise GST ready for filing." },
-          { property: "og:type", content: "website" },
-        ],
-        name: [{ name: "twitter:card", content: "summary_large_image" }],
-      },
+      { title: "Monthly GST — Divine Perception 11:11" },
+      { description: "Month-wise GST breakdown with HSN summary, vendor GSTINs and CSV export." },
+      { property: "og:title", content: "Monthly GST — Divine Perception 11:11" },
+      { property: "og:description", content: "Month-wise GST ready for filing." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   component: GstPage,
@@ -141,7 +137,7 @@ function GstPage() {
                 </thead>
                 <tbody>
                   {hsnRows.map((r) => (
-                    <tr key={r.hsn} className="border-t-2 border-dashed border-foreground/25">
+                    <tr key={r.hsn ?? "unlisted"} className="border-t-2 border-dashed border-foreground/25">
                       <td className="py-2 pr-3 font-mono font-bold">{r.hsn}</td>
                       <td className="py-2 pr-3 text-right whitespace-nowrap">{inr(r.taxable, 0)}</td>
                       <td className="py-2 pr-3 text-right">{r.cgst ? inr(r.cgst) : "—"}</td>

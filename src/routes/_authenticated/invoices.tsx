@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { Link, Outlet, createFileRoute, useMatches } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
@@ -11,16 +11,12 @@ import { dateLabel, inr } from "@/lib/format";
 export const Route = createFileRoute("/_authenticated/invoices")({
   head: () => ({
     meta: [
-      {
-        title: "Invoices — Divine Perception 11:11",
-        description: "All purchase invoices, receipts and order summaries with AI data extraction.",
-        property: [
-          { property: "og:title", content: "Invoices — Divine Perception 11:11" },
-          { property: "og:description", content: "Every purchase, one place." },
-          { property: "og:type", content: "website" },
-        ],
-        name: [{ name: "twitter:card", content: "summary_large_image" }],
-      },
+      { title: "Invoices — Divine Perception 11:11" },
+      { description: "All purchase invoices, receipts and order summaries with AI data extraction." },
+      { property: "og:title", content: "Invoices — Divine Perception 11:11" },
+      { property: "og:description", content: "Every purchase, one place." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   component: InvoicesPage,
@@ -100,6 +96,8 @@ const n = (s: string) => (s.trim() === "" ? 0 : Number(s) || 0);
 const nn = (s: string) => (s.trim() === "" ? null : Number(s) || null);
 
 function InvoicesPage() {
+  const matches = useMatches();
+
   const listInvoicesFn = useServerFn(listInvoices);
   const saveFn = useServerFn(saveInvoice);
   const parseFn = useServerFn(parseInvoiceFile);
@@ -245,6 +243,10 @@ function InvoicesPage() {
   function set(path: string, value: string) {
     setDraft((d) => (d ? { ...d, [path]: value } : d));
   }
+
+  // The detail page is a child route; when it matches, render only it.
+  const isDetail = matches.some((m) => m.routeId === "/_authenticated/invoices/$id");
+  if (isDetail) return <Outlet />;
 
   return (
     <main className="mx-auto max-w-6xl p-4 md:p-8">

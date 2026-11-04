@@ -138,7 +138,7 @@ export const getGstMonthly = createServerFn({ method: "GET" })
     const { data, error } = await context.supabase
       .from("invoices")
       .select(
-        "invoice_date, taxable_amount, cgst, sgst, igst, other_charges, total, itc_eligible, vendor_name, vendor_gstin, invoice_number, invoice_items(hsn, taxable_amount, cgst, sgst, igst, total)",
+        "id, invoice_date, place_of_supply, taxable_amount, cgst, sgst, igst, other_charges, total, itc_eligible, vendor_name, vendor_gstin, invoice_number, invoice_items(hsn, taxable_amount, cgst, sgst, igst, total)",
       )
       .eq("itc_eligible", true)
       .order("invoice_date", { ascending: false });

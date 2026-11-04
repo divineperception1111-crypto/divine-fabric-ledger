@@ -6,20 +6,12 @@ export const Route = createFileRoute("/")({
   ssr: false,
   head: () => ({
     meta: [
-      {
-        title: "Divine Perception 11:11 — Purchase & GST Hub",
-        description:
-          "Parikha's hub for Divine Perception 11:11: invoices, monthly GST, raw materials and stash transfers in one playful place.",
-        property: [
-          { property: "og:title", content: "Divine Perception 11:11 — Purchase & GST Hub" },
-          {
-            property: "og:description",
-            content: "Invoices, monthly GST and raw materials for Divine Perception 11:11.",
-          },
-          { property: "og:type", content: "website" },
-        ],
-        name: [{ name: "twitter:card", content: "summary_large_image" }],
-      },
+      { title: "Divine Perception 11:11 — Purchase & GST Hub" },
+      { description: "Parikha's hub for Divine Perception 11:11: invoices, monthly GST, raw materials and stash transfers in one playful place." },
+      { property: "og:title", content: "Divine Perception 11:11 — Purchase & GST Hub" },
+      { property: "og:description", content: "Invoices, monthly GST and raw materials for Divine Perception 11:11." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   component: Index,

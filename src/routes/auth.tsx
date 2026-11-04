@@ -6,19 +6,12 @@ import { lovable } from "@/integrations/lovable";
 export const Route = createFileRoute("/auth")({
   head: () => ({
     meta: [
-      {
-        title: "Sign in — Divine Perception 11:11",
-        description: "Sign in to the Divine Perception 11:11 purchase, GST and materials hub.",
-        property: [
-          { property: "og:title", content: "Sign in — Divine Perception 11:11" },
-          {
-            property: "og:description",
-            content: "Sign in to the Divine Perception 11:11 hub.",
-          },
-          { property: "og:type", content: "website" },
-        ],
-        name: [{ name: "twitter:card", content: "summary_large_image" }],
-      },
+      { title: "Sign in — Divine Perception 11:11" },
+      { description: "Sign in to the Divine Perception 11:11 purchase, GST and materials hub." },
+      { property: "og:title", content: "Sign in — Divine Perception 11:11" },
+      { property: "og:description", content: "Sign in to the Divine Perception 11:11 hub." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   component: AuthPage,
