@@ -101,8 +101,6 @@ const nn = (s: string) => (s.trim() === "" ? null : Number(s) || null);
 
 function InvoicesPage() {
   const matches = useMatches();
-  const isDetail = matches.some((m) => m.routeId === "/_authenticated/invoices/$id");
-  if (isDetail) return <Outlet />;
 
   const listInvoicesFn = useServerFn(listInvoices);
   const saveFn = useServerFn(saveInvoice);
