@@ -248,6 +248,10 @@ function InvoicesPage() {
     setDraft((d) => (d ? { ...d, [path]: value } : d));
   }
 
+  // The detail page is a child route; when it matches, render only it.
+  const isDetail = matches.some((m) => m.routeId === "/_authenticated/invoices/$id");
+  if (isDetail) return <Outlet />;
+
   return (
     <main className="mx-auto max-w-6xl p-4 md:p-8">
       <PageTitle
