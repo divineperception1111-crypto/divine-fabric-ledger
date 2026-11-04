@@ -35,7 +35,7 @@ export function PopButton({
       {...props}
       className={cn(
         "rounded-xl border-[3px] border-foreground px-4 py-2 font-display text-sm font-bold shadow-pop-sm press disabled:cursor-not-allowed disabled:opacity-60",
-        BTN_VARIANTS[variant] ?? BTN_VARIANTS.ghost,
+        BTN_VARIANTS[variant] ?? BTN_VARIANTS["ghost"],
         className,
       )}
     />
