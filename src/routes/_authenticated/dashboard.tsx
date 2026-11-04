@@ -9,16 +9,12 @@ import { dateLabel, inr, monthLabel } from "@/lib/format";
 export const Route = createFileRoute("/_authenticated/dashboard")({
   head: () => ({
     meta: [
-      {
-        title: "Dashboard — Divine Perception 11:11",
-        description: "Monthly GST snapshot, spending and stash transfers for Divine Perception 11:11.",
-        property: [
-          { property: "og:title", content: "Dashboard — Divine Perception 11:11" },
-          { property: "og:description", content: "GST, spending and stash at a glance." },
-          { property: "og:type", content: "website" },
-          { name: "twitter:card", content: "summary_large_image" },
-        ],
-      },
+      { title: "Dashboard — Divine Perception 11:11" },
+      { description: "Monthly GST snapshot, spending and stash transfers for Divine Perception 11:11." },
+      { property: "og:title", content: "Dashboard — Divine Perception 11:11" },
+      { property: "og:description", content: "GST, spending and stash at a glance." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   component: Dashboard,

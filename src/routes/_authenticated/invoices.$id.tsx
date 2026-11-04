@@ -10,16 +10,12 @@ import { dateLabel, DOC_TYPE_LABEL, inr } from "@/lib/format";
 export const Route = createFileRoute("/_authenticated/invoices/$id")({
   head: () => ({
     meta: [
-      {
-        title: "Invoice detail — Divine Perception 11:11",
-        description: "Full invoice breakdown with GST and the original document.",
-        property: [
-          { property: "og:title", content: "Invoice detail — Divine Perception 11:11" },
-          { property: "og:description", content: "Full invoice breakdown." },
-          { property: "og:type", content: "website" },
-          { name: "twitter:card", content: "summary_large_image" },
-        ],
-      },
+      { title: "Invoice detail — Divine Perception 11:11" },
+      { description: "Full invoice breakdown with GST and the original document." },
+      { property: "og:title", content: "Invoice detail — Divine Perception 11:11" },
+      { property: "og:description", content: "Full invoice breakdown." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   component: InvoiceDetail,

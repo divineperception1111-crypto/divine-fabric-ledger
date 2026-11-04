@@ -11,16 +11,12 @@ import { dateLabel, inr } from "@/lib/format";
 export const Route = createFileRoute("/_authenticated/invoices")({
   head: () => ({
     meta: [
-      {
-        title: "Invoices — Divine Perception 11:11",
-        description: "All purchase invoices, receipts and order summaries with AI data extraction.",
-        property: [
-          { property: "og:title", content: "Invoices — Divine Perception 11:11" },
-          { property: "og:description", content: "Every purchase, one place." },
-          { property: "og:type", content: "website" },
-          { name: "twitter:card", content: "summary_large_image" },
-        ],
-      },
+      { title: "Invoices — Divine Perception 11:11" },
+      { description: "All purchase invoices, receipts and order summaries with AI data extraction." },
+      { property: "og:title", content: "Invoices — Divine Perception 11:11" },
+      { property: "og:description", content: "Every purchase, one place." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   component: InvoicesPage,

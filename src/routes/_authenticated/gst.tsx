@@ -9,16 +9,12 @@ import { dateLabel, inr, monthLabel } from "@/lib/format";
 export const Route = createFileRoute("/_authenticated/gst")({
   head: () => ({
     meta: [
-      {
-        title: "Monthly GST — Divine Perception 11:11",
-        description: "Month-wise GST breakdown with HSN summary, vendor GSTINs and CSV export.",
-        property: [
-          { property: "og:title", content: "Monthly GST — Divine Perception 11:11" },
-          { property: "og:description", content: "Month-wise GST ready for filing." },
-          { property: "og:type", content: "website" },
-          { name: "twitter:card", content: "summary_large_image" },
-        ],
-      },
+      { title: "Monthly GST — Divine Perception 11:11" },
+      { description: "Month-wise GST breakdown with HSN summary, vendor GSTINs and CSV export." },
+      { property: "og:title", content: "Monthly GST — Divine Perception 11:11" },
+      { property: "og:description", content: "Month-wise GST ready for filing." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   component: GstPage,
