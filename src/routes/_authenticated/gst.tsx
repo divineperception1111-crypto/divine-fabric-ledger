@@ -141,7 +141,7 @@ function GstPage() {
                 </thead>
                 <tbody>
                   {hsnRows.map((r) => (
-                    <tr key={r.hsn} className="border-t-2 border-dashed border-foreground/25">
+                    <tr key={r.hsn ?? "unlisted"} className="border-t-2 border-dashed border-foreground/25">
                       <td className="py-2 pr-3 font-mono font-bold">{r.hsn}</td>
                       <td className="py-2 pr-3 text-right whitespace-nowrap">{inr(r.taxable, 0)}</td>
                       <td className="py-2 pr-3 text-right">{r.cgst ? inr(r.cgst) : "—"}</td>
