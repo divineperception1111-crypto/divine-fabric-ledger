@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { Link, Outlet, createFileRoute, useMatches } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
@@ -100,6 +100,10 @@ const n = (s: string) => (s.trim() === "" ? 0 : Number(s) || 0);
 const nn = (s: string) => (s.trim() === "" ? null : Number(s) || null);
 
 function InvoicesPage() {
+  const matches = useMatches();
+  const isDetail = matches.some((m) => m.routeId === "/_authenticated/invoices/$id");
+  if (isDetail) return <Outlet />;
+
   const listInvoicesFn = useServerFn(listInvoices);
   const saveFn = useServerFn(saveInvoice);
   const parseFn = useServerFn(parseInvoiceFile);
