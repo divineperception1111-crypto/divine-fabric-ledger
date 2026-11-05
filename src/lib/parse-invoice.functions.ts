@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { streamObject } from "ai";
 import { createGatewayProvider } from "./gateway.server";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
 
 // Strict-compatible schema: single object root, every property required,
 // optional values nullable, no additional properties.
@@ -69,8 +70,6 @@ export const parseInvoiceFile = createServerFn({ method: "POST" })
         .parse(input),
   )
   .handler(async ({ data }) => {
-    const { provider } = createGatewayProvider();
-    const model = provider.responses("openai/gpt-6-astra");
     const isPdf = data.mimeType === "application/pdf";
     const content = isPdf
       ? [
@@ -90,19 +89,37 @@ export const parseInvoiceFile = createServerFn({ method: "POST" })
           },
         ];
 
-    const result = streamObject({
-      model,
-      schema: parsedInvoiceSchema,
-      messages: [{ role: "user" as const, content }],
-      providerOptions: {
-        openai: {
-          store: false,
-          forceReasoning: true,
-          reasoningEffort: "low",
-          reasoningSummary: "auto",
-          include: ["reasoning.encrypted_content"],
+    const messages = [{ role: "user" as const, content }];
+
+    try {
+      const { provider } = createGatewayProvider();
+      const model = provider.responses("openai/gpt-6-astra");
+      const result = streamObject({
+        model,
+        schema: parsedInvoiceSchema,
+        messages,
+        providerOptions: {
+          openai: {
+            store: false,
+            forceReasoning: true,
+            reasoningEffort: "low",
+            reasoningSummary: "auto",
+            include: ["reasoning.encrypted_content"],
+          },
         },
-      },
-    });
-    return await result.object;
+      });
+      return await result.object;
+    } catch (gatewayError) {
+      // User-requested backup: when the Lovable AI gateway is down or out of
+      // credits, parse with the owner's free Google Gemini key instead.
+      const googleKey = process.env["GOOGLE_API_KEY"];
+      if (!googleKey) throw gatewayError;
+      const google = createGoogleGenerativeAI({ apiKey: googleKey });
+      const result = streamObject({
+        model: google("gemini-2.5-flash"),
+        schema: parsedInvoiceSchema,
+        messages,
+      });
+      return await result.object;
+    }
   });

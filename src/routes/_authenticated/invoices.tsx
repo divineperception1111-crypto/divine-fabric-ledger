@@ -410,7 +410,7 @@ function InvoicesPage() {
                                   setDraft((d) => {
                                     if (!d) return d;
                                     const items = [...d.items];
-                                    items[idx] = { ...items[idx], [k]: e.target.value };
+                                    items[idx] = { ...items[idx], [k]: e.target.value } as ItemDraft;
                                     return { ...d, items };
                                   })
                                 }
