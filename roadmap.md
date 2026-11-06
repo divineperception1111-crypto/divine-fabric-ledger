@@ -8,3 +8,5 @@
 - [ ] Let existing incomplete invoices be edited from the ledger and detail page
 - [ ] Prevent duplicate invoices from being saved, including repeated uploads
 - [ ] Record the ₹700 local-shop dyeing-bucket purchase
+- [ ] Limit the raw-materials view to unused fabrics; let the user mark fabrics already assigned to a design
+- [ ] Reuse fabric images from their purchase invoice where available
