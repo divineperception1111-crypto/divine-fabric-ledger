@@ -1,0 +1,2 @@
+ALTER TABLE public.materials ADD COLUMN in_design boolean NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX invoices_invoice_identity_uidx ON public.invoices (lower(btrim(coalesce(nullif(vendor_gstin, ''), vendor_name))), lower(btrim(invoice_number)));
