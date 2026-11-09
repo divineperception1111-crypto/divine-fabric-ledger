@@ -148,6 +148,7 @@ export type Database = {
           for_stash: boolean
           id: string
           image_path: string | null
+          in_design: boolean
           invoice_id: string | null
           length_m: number | null
           name: string
@@ -172,6 +173,7 @@ export type Database = {
           for_stash?: boolean
           id?: string
           image_path?: string | null
+          in_design?: boolean
           invoice_id?: string | null
           length_m?: number | null
           name: string
@@ -196,6 +198,7 @@ export type Database = {
           for_stash?: boolean
           id?: string
           image_path?: string | null
+          in_design?: boolean
           invoice_id?: string | null
           length_m?: number | null
           name?: string
