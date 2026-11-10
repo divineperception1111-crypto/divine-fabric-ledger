@@ -8,3 +8,6 @@
 > Commits you push to the connected branch sync back to Lovable and show up in
 > the editor, so keep the branch in a working state.
 <!-- LOVABLE:END -->
+
+- Keep invoice identity normalization in a shared helper so duplicate checks and invoice matching use consistent rules.
+- Store extracted wholesale-order product photos as local public assets; material cards support local paths as well as private storage paths.
