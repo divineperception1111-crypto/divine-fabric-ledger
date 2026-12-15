@@ -30,6 +30,7 @@ export type Database = {
           total: number
           unit: string
         }
+        ComputedFields: never
         Insert: {
           cgst?: number
           description: string
@@ -92,6 +93,7 @@ export type Database = {
           vendor_gstin: string | null
           vendor_name: string
         }
+        ComputedFields: never
         Insert: {
           cgst?: number
           created_at?: string
@@ -162,6 +164,7 @@ export type Database = {
           unit: string
           width_cm: number | null
         }
+        ComputedFields: never
         Insert: {
           area_cm2?: number | null
           category?: string
