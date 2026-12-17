@@ -1,14 +1,17 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, createFileRoute, useMatches } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
-import { listInvoices, saveInvoice } from "@/lib/invoices.functions";
+import { getInvoice, listInvoices, saveInvoice } from "@/lib/invoices.functions";
 import { parseInvoiceFile } from "@/lib/parse-invoice.functions";
+import { findDuplicateInvoice } from "@/lib/invoice-identity";
 import { Field, PageTitle, PopButton, PopCard, PopInput, PopSelect, PopTextarea } from "@/components/pop";
 import { dateLabel, inr } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/invoices")({
+  validateSearch: z.object({ edit: z.string().uuid().optional() }),
   head: () => ({
     meta: [
       { title: "Invoices — Divine Perception 11:11" },
@@ -101,12 +104,26 @@ function InvoicesPage() {
   const listInvoicesFn = useServerFn(listInvoices);
   const saveFn = useServerFn(saveInvoice);
   const parseFn = useServerFn(parseInvoiceFile);
+  const getInvoiceFn = useServerFn(getInvoice);
   const queryClient = useQueryClient();
+  const navigate = Route.useNavigate();
+  const { edit: editId } = Route.useSearch();
   const fileRef = useRef<HTMLInputElement>(null);
 
   const { data: invoices } = useQuery({ queryKey: ["invoices"], queryFn: listInvoicesFn });
+  const invoiceForEdit = useQuery({
+    queryKey: ["invoice", editId],
+    queryFn: () => getInvoiceFn({ data: { id: editId! } }),
+    enabled: Boolean(editId),
+  });
 
   const [draft, setDraft] = useState<InvoiceDraft | null>(null);
+  const [loadedEditId, setLoadedEditId] = useState<string | null>(null);
+  const [duplicate, setDuplicate] = useState<{
+    id: string;
+    vendor_name: string;
+    invoice_number: string;
+  } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [monthFilter, setMonthFilter] = useState("all");
@@ -121,32 +138,116 @@ function InvoicesPage() {
     (i) => monthFilter === "all" || i.invoice_date.startsWith(monthFilter),
   );
 
+  useEffect(() => {
+    const invoice = invoiceForEdit.data;
+    if (!editId || loadedEditId === editId || !invoice) return;
+    setDraft({
+      id: invoice.id,
+      vendor_name: invoice.vendor_name,
+      vendor_gstin: invoice.vendor_gstin ?? "",
+      invoice_number: invoice.invoice_number,
+      invoice_date: invoice.invoice_date,
+      doc_type: invoice.doc_type,
+      order_ref: invoice.order_ref ?? "",
+      place_of_supply: invoice.place_of_supply ?? "",
+      taxable_amount: String(invoice.taxable_amount ?? ""),
+      cgst: String(invoice.cgst ?? ""),
+      sgst: String(invoice.sgst ?? ""),
+      igst: String(invoice.igst ?? ""),
+      other_charges: String(invoice.other_charges ?? ""),
+      total: String(invoice.total ?? ""),
+      itc_eligible: invoice.itc_eligible,
+      notes: invoice.notes ?? "",
+      file_path: invoice.file_path ?? "",
+      items: (invoice.invoice_items ?? []).map((item) => ({
+        description: item.description,
+        hsn: item.hsn ?? "",
+        quantity: String(item.quantity ?? "1"),
+        unit: item.unit ?? "pcs",
+        rate: String(item.rate ?? ""),
+        taxable_amount: String(item.taxable_amount ?? ""),
+        gst_rate: String(item.gst_rate ?? ""),
+        cgst: String(item.cgst ?? ""),
+        sgst: String(item.sgst ?? ""),
+        igst: String(item.igst ?? ""),
+        total: String(item.total ?? ""),
+      })),
+    });
+    setLoadedEditId(editId);
+    setError(null);
+  }, [editId, invoiceForEdit.data, loadedEditId]);
+
+  function clearEditSearch() {
+    setLoadedEditId(null);
+    if (editId) {
+      void navigate({
+        search: (previous) => ({ ...previous, edit: undefined }),
+        replace: true,
+      });
+    }
+  }
+
+  function startNewInvoice() {
+    setDuplicate(null);
+    setDraft(blankInvoice());
+    clearEditSearch();
+  }
+
+  function closeDraft() {
+    setDraft(null);
+    setDuplicate(null);
+    clearEditSearch();
+  }
+
   async function handleFile(file: File) {
     setError(null);
+    setDuplicate(null);
     setStatus("Reading your document…");
+    const path = `uploads/${Date.now()}-${file.name.replace(/[^\w.-]+/g, "_")}`;
+    let uploaded = false;
+    const upload = async () => {
+      const { error: uploadError } = await supabase.storage.from("invoice-docs").upload(path, file, {
+        contentType: file.type || "application/pdf",
+        upsert: false,
+      });
+      if (uploadError) throw new Error(uploadError.message);
+      uploaded = true;
+    };
     try {
+      if (!file.type.startsWith("image/") && file.type !== "application/pdf") {
+        await upload();
+        setStatus("Saved the file. Auto-read works on PDFs and photos — fill in the details below.");
+        setDraft({ ...blankInvoice(), file_path: path, invoice_number: file.name });
+        return;
+      }
+
       const base64 = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
         reader.onerror = () => reject(new Error("Could not read the file"));
         reader.readAsDataURL(file);
       });
-      const ext = file.name.split(".").pop()?.toLowerCase() ?? "pdf";
-      const path = `uploads/${Date.now()}-${file.name.replace(/[^\w.-]+/g, "_")}`;
-      const { error: upErr } = await supabase.storage.from("invoice-docs").upload(path, file, {
-        contentType: file.type || "application/pdf",
-        upsert: false,
-      });
-      if (upErr) throw new Error(upErr.message);
-
-      if (!file.type.startsWith("image/") && file.type !== "application/pdf") {
-        setStatus("Saved the file. Auto-read works on PDFs and photos — fill in the details below.");
-        setDraft({ ...blankInvoice(), file_path: path, invoice_number: file.name });
+      setStatus("AI is reading the invoice… ✨");
+      const parsed = await parseFn({ data: { fileName: file.name, mimeType: file.type || "application/pdf", base64 } });
+      const candidate = {
+        vendor_name: parsed.vendor_name ?? "",
+        vendor_gstin: parsed.vendor_gstin ?? null,
+        invoice_number: parsed.invoice_number ?? "",
+      };
+      const existing = candidate.vendor_name && candidate.invoice_number
+        ? findDuplicateInvoice(candidate, invoices ?? [])
+        : undefined;
+      if (existing) {
+        setDuplicate({
+          id: existing.id,
+          vendor_name: existing.vendor_name,
+          invoice_number: existing.invoice_number,
+        });
+        setStatus(null);
         return;
       }
 
-      setStatus("AI is reading the invoice… ✨");
-      const parsed = await parseFn({ data: { fileName: file.name, mimeType: file.type || "application/pdf", base64 } });
+      await upload();
       const t = parsed.totals ?? {};
       setDraft({
         ...blankInvoice(),
@@ -181,17 +282,37 @@ function InvoicesPage() {
       });
       setStatus("Read it! Check the details below, then save. 💗");
     } catch (e) {
-      setStatus(null);
-      setError(e instanceof Error ? e.message : "Something went wrong reading the file.");
+      try {
+        if (!uploaded) await upload();
+        setDraft({ ...blankInvoice(), file_path: path });
+        setStatus("The document is saved. The reader couldn't fill the details, so complete them below.");
+        setError(null);
+      } catch (uploadError) {
+        setStatus(null);
+        setError(uploadError instanceof Error ? uploadError.message : e instanceof Error ? e.message : "Something went wrong reading the file.");
+      }
     }
   }
 
   async function save() {
     if (!draft) return;
+    const duplicateInvoice = findDuplicateInvoice(
+      {
+        id: draft.id,
+        vendor_name: draft.vendor_name,
+        vendor_gstin: draft.vendor_gstin || null,
+        invoice_number: draft.invoice_number,
+      },
+      invoices ?? [],
+    );
+    if (duplicateInvoice) {
+      setError(`This invoice is already saved as ${duplicateInvoice.vendor_name} · ${duplicateInvoice.invoice_number}.`);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      await saveFn({
+      const saved = await saveFn({
         data: {
           id: draft.id,
           invoice: {
@@ -231,7 +352,11 @@ function InvoicesPage() {
         },
       });
       await queryClient.invalidateQueries({ queryKey: ["invoices"] });
+      await queryClient.invalidateQueries({ queryKey: ["invoice", saved.id] });
+      await queryClient.invalidateQueries({ queryKey: ["gst"] });
       setDraft(null);
+      setDuplicate(null);
+      clearEditSearch();
       setStatus("Saved to the ledger ✅");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save.");
@@ -269,7 +394,7 @@ function InvoicesPage() {
             <PopButton variant="sky" onClick={() => fileRef.current?.click()}>
               📄 Upload &amp; auto-read
             </PopButton>
-            <PopButton variant="mint" onClick={() => setDraft(blankInvoice())}>
+            <PopButton variant="mint" onClick={startNewInvoice}>
               ＋ Add manually
             </PopButton>
           </div>
@@ -284,6 +409,14 @@ function InvoicesPage() {
       {error && (
         <p className="mb-4 rounded-xl border-[3px] border-foreground bg-destructive px-4 py-2 font-display font-bold text-destructive-foreground shadow-pop-sm">
           {error}
+        </p>
+      )}
+      {duplicate && (
+        <p className="mb-4 rounded-xl border-[3px] border-foreground bg-sun px-4 py-2 font-display font-bold shadow-pop-sm">
+          This invoice is already in your ledger as {duplicate.vendor_name} · {duplicate.invoice_number}.{" "}
+          <Link to="/invoices/$id" params={{ id: duplicate.id }} className="underline">
+            Open the existing invoice
+          </Link>
         </p>
       )}
 
@@ -443,7 +576,7 @@ function InvoicesPage() {
             <PopButton onClick={save} disabled={saving || draft.vendor_name.trim() === "" || draft.invoice_number.trim() === ""}>
               {saving ? "Saving…" : "Save to ledger"}
             </PopButton>
-            <PopButton variant="ghost" onClick={() => setDraft(null)}>
+            <PopButton variant="ghost" onClick={closeDraft}>
               Cancel
             </PopButton>
           </div>
@@ -480,6 +613,7 @@ function InvoicesPage() {
                 <th className="px-4 py-3 text-right">IGST</th>
                 <th className="px-4 py-3 text-right">Total</th>
                 <th className="px-4 py-3">Doc</th>
+                <th className="px-4 py-3">Edit</th>
               </tr>
             </thead>
             <tbody>
@@ -502,11 +636,20 @@ function InvoicesPage() {
                   <td className="px-4 py-2.5 text-right">{inv.igst ? inr(inv.igst, 0) : "—"}</td>
                   <td className="px-4 py-2.5 text-right font-extrabold whitespace-nowrap">{inr(inv.total, 0)}</td>
                   <td className="px-4 py-2.5">{inv.file_path ? "📎" : "—"}</td>
+                  <td className="px-4 py-2.5">
+                    <Link
+                      to="/invoices"
+                      search={{ edit: inv.id }}
+                      className="rounded-lg border-2 border-foreground bg-sun px-2 py-1 text-xs font-bold shadow-pop-sm press"
+                    >
+                      ✏️ Edit
+                    </Link>
+                  </td>
                 </tr>
               ))}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="px-4 py-6 text-center font-semibold text-muted-foreground">
+                  <td colSpan={11} className="px-4 py-6 text-center font-semibold text-muted-foreground">
                     No invoices here yet.
                   </td>
                 </tr>

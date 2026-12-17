@@ -36,6 +36,12 @@ const itemInput = z.object({
   total: z.number().min(0),
 });
 
+function saveErrorMessage(error: { code?: string; message: string }) {
+  return error.code === "23505"
+    ? "This invoice is already in the ledger. Open the existing entry instead of saving it again."
+    : error.message;
+}
+
 export const saveInvoice = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator(
@@ -54,18 +60,21 @@ export const saveInvoice = createServerFn({ method: "POST" })
     let invoiceId = id;
     if (invoiceId) {
       const { error } = await supabase.from("invoices").update(invoice).eq("id", invoiceId);
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(saveErrorMessage(error));
     } else {
       const { data: created, error } = await supabase
         .from("invoices")
         .insert(invoice)
         .select("id")
         .single();
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(saveErrorMessage(error));
       invoiceId = created!.id;
     }
+    if (id) {
+      const { error } = await supabase.from("invoice_items").delete().eq("invoice_id", invoiceId);
+      if (error) throw new Error(error.message);
+    }
     if (items.length > 0) {
-      if (id) await supabase.from("invoice_items").delete().eq("invoice_id", invoiceId);
       const { error } = await supabase
         .from("invoice_items")
         .insert(items.map((it) => ({ ...it, invoice_id: invoiceId })));
