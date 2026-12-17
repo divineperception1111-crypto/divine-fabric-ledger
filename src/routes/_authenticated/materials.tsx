@@ -226,8 +226,7 @@ function MaterialsPage() {
         </p>
       )}
 
-      {draft && (
-            {pushing && (
+         {pushing && (
         <StockroomPush
           key={pushing.id}
           m={pushing}
@@ -239,7 +238,10 @@ function MaterialsPage() {
           }}
         />
       )}
+
+      {draft && (
         <PopCard className="mb-6 p-5">
+
           <h2 className="mb-4 font-display text-xl font-extrabold">
             {draft.id ? "Edit material" : "New material"}
           </h2>
