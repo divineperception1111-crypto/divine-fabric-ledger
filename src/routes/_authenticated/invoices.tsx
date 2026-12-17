@@ -9,6 +9,7 @@ import { parseInvoiceFile } from "@/lib/parse-invoice.functions";
 import { findDuplicateInvoice } from "@/lib/invoice-identity";
 import { Field, PageTitle, PopButton, PopCard, PopInput, PopSelect, PopTextarea } from "@/components/pop";
 import { dateLabel, inr } from "@/lib/format";
+import { PURCHASE_CATEGORIES, categoryInfo, purchaseCategories } from "@/lib/invoice-category";
 
 export const Route = createFileRoute("/_authenticated/invoices")({
   validateSearch: z.object({ edit: z.string().uuid().optional() }),
@@ -127,6 +128,7 @@ function InvoicesPage() {
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [monthFilter, setMonthFilter] = useState("all");
+    const [categoryFilter, setCategoryFilter] = useState("all");
   const [saving, setSaving] = useState(false);
 
   const months = useMemo(() => {
@@ -135,7 +137,9 @@ function InvoicesPage() {
   }, [invoices]);
 
   const filtered = (invoices ?? []).filter(
-    (i) => monthFilter === "all" || i.invoice_date.startsWith(monthFilter),
+    (i) =>
+      (monthFilter === "all" || i.invoice_date.startsWith(monthFilter)) &&
+      (categoryFilter === "all" || (purchaseCategories(i) as string[]).includes(categoryFilter)),
   );
 
   useEffect(() => {
@@ -598,6 +602,20 @@ function InvoicesPage() {
         </PopSelect>
       </div>
 
+      <div className="mb-3 flex flex-wrap gap-2">
+        {[{ key: "all", label: "All", emoji: "✨" }, ...PURCHASE_CATEGORIES].map((c) => (
+          <button
+            key={c.key}
+            onClick={() => setCategoryFilter(c.key)}
+            className={`rounded-full border-[3px] border-foreground px-3 py-1 text-xs font-extrabold shadow-pop-sm press ${
+              categoryFilter === c.key ? "bg-primary text-primary-foreground" : "bg-card"
+            }`}
+          >
+            {c.emoji} {c.label}
+          </button>
+        ))}
+      </div>
+      
       <PopCard className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
@@ -605,6 +623,7 @@ function InvoicesPage() {
               <tr className="text-xs uppercase tracking-wide">
                 <th className="px-4 py-3">Date</th>
                 <th className="px-4 py-3">Vendor</th>
+                                <th className="px-4 py-3">For</th>
                 <th className="px-4 py-3">Number</th>
                 <th className="px-4 py-3">Type</th>
                 <th className="px-4 py-3 text-right">Taxable</th>
@@ -628,6 +647,22 @@ function InvoicesPage() {
                       )}
                     </Link>
                   </td>
+                  <td className="px-4 py-2.5">
+                    <div className="flex flex-wrap gap-1">
+                      {purchaseCategories(inv).map((c) => {
+                        const info = categoryInfo(c);
+                        return (
+                          <span
+                            key={c}
+                            className={`whitespace-nowrap rounded-full border-2 border-foreground px-2 py-0.5 text-[11px] font-extrabold ${info.className}`}
+                          >
+                            {info.emoji} {info.label}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </td>
+                  
                   <td className="px-4 py-2.5 font-mono text-xs">{inv.invoice_number}</td>
                   <td className="px-4 py-2.5 text-xs font-bold uppercase">{inv.doc_type.replace(/_/g, " ")}</td>
                   <td className="px-4 py-2.5 text-right whitespace-nowrap">{inr(inv.taxable_amount, 0)}</td>
@@ -649,7 +684,7 @@ function InvoicesPage() {
               ))}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={11} className="px-4 py-6 text-center font-semibold text-muted-foreground">
+                  <td colSpan={12} className="px-4 py-6 text-center font-semibold text-muted-foreground">
                     No invoices here yet.
                   </td>
                 </tr>
