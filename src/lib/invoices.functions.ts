@@ -87,8 +87,8 @@ export const listInvoices = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     const { data, error } = await context.supabase
-      .from("invoices")
-      .select("*")
+           .from("invoices")
+      .select("*, invoice_items(description), materials(category, name)")
       .order("invoice_date", { ascending: false });
     if (error) throw new Error(error.message);
     return data;
