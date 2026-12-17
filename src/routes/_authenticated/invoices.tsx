@@ -238,9 +238,18 @@ function InvoicesPage() {
         vendor_gstin: parsed.vendor_gstin ?? null,
         invoice_number: parsed.invoice_number ?? "",
       };
-      const existing = candidate.vendor_name && candidate.invoice_number
-        ? findDuplicateInvoice(candidate, invoices ?? [])
+            const existing = candidate.vendor_name && candidate.invoice_number
+        ? findDuplicateInvoice(
+            candidate,
+            (invoices ?? []).map((i) => ({
+              id: i.id,
+              vendor_name: i.vendor_name ?? "",
+              vendor_gstin: i.vendor_gstin ?? null,
+              invoice_number: i.invoice_number ?? "",
+            })),
+          )
         : undefined;
+
       if (existing) {
         setDuplicate({
           id: existing.id,
