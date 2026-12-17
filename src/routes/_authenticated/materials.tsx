@@ -3,7 +3,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import { deleteMaterial, listMaterials, saveMaterial, setStashStatus } from "@/lib/materials.functions";
+import { deleteMaterial, listMaterials, saveMaterial } from "@/lib/materials.functions";
+import { StockroomPush } from "@/components/StockroomPush";
 import { buildStashPayload } from "@/lib/stash";
 import type { MaterialRow } from "@/lib/stash-types";
 import { Field, PageTitle, PopButton, PopCard, PopInput, PopSelect, PopTextarea } from "@/components/pop";
@@ -77,7 +78,7 @@ function MaterialsPage() {
   const listFn = useServerFn(listMaterials);
   const saveFn = useServerFn(saveMaterial);
   const deleteFn = useServerFn(deleteMaterial);
-  const stashFn = useServerFn(setStashStatus);
+  const [pushing, setPushing] = useState<MaterialRow | null>(null);
   const queryClient = useQueryClient();
 
   const { data: materials } = useQuery({ queryKey: ["materials"], queryFn: listFn });
@@ -160,18 +161,14 @@ function MaterialsPage() {
     }
   }
 
-  async function pushToStash(m: MaterialRow) {
-    const payload = buildStashPayload(m);
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
-      setStatus(`Stash details for "${m.name}" copied — paste it into the Stash stockroom app. 💞`);
-    } catch {
-      setStatus("Couldn't copy automatically — open the card and copy the details.");
-    }
-    await stashFn({ data: { id: m.id, pushed: true } });
-    await queryClient.invalidateQueries({ queryKey: ["materials"] });
+    function pushToStash(m: MaterialRow) {
+    setError(null);
+    setStatus(null);
+    setPushing(m);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  
   const edit = (m: MaterialRow) =>
     setDraft({
       id: m.id,
@@ -230,6 +227,18 @@ function MaterialsPage() {
       )}
 
       {draft && (
+            {pushing && (
+        <StockroomPush
+          key={pushing.id}
+          m={pushing}
+          onClose={() => setPushing(null)}
+          onDone={async (message) => {
+            setPushing(null);
+            setStatus(message);
+            await queryClient.invalidateQueries({ queryKey: ["materials"] });
+          }}
+        />
+      )}
         <PopCard className="mb-6 p-5">
           <h2 className="mb-4 font-display text-xl font-extrabold">
             {draft.id ? "Edit material" : "New material"}
