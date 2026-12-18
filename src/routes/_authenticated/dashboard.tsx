@@ -39,7 +39,7 @@ function Dashboard() {
   const { data: materialData } = useQuery({ queryKey: ["materials"], queryFn: materials });
 
   const thisMonth = gstData?.monthly[0];
-  const stashPending = (materialData ?? []).filter((m) => m.for_stash && m.stash_status === "pending");
+  const stashPending = (materialData ?? []).filter((m) => m.for_stash && m.stash_status !== "pushed");
 
   const cards = [
     {
