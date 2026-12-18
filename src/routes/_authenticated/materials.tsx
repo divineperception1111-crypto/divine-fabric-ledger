@@ -78,7 +78,7 @@ function MaterialsPage() {
   const listFn = useServerFn(listMaterials);
   const saveFn = useServerFn(saveMaterial);
   const deleteFn = useServerFn(deleteMaterial);
-  const [pushing, setPushing] = useState<MaterialRow | null>(null);
+
   const queryClient = useQueryClient();
 
   const { data: materials } = useQuery({ queryKey: ["materials"], queryFn: listFn });
@@ -107,7 +107,7 @@ function MaterialsPage() {
   }, [draft]);
 
   const shown = (materials ?? []).filter((m) => filter === "all" || m.category === filter);
-  const stashPending = (materials ?? []).filter((m) => m.for_stash && m.stash_status === "pending").length;
+  const stashPending = (materials ?? []).filter((m) => m.for_stash && m.stash_status !== "pushed").length;
 
   function set<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((d) => (d ? { ...d, [key]: value } : d));
@@ -161,11 +161,10 @@ function MaterialsPage() {
     }
   }
 
-    function pushToStash(m: MaterialRow) {
+  function pushToStash(m: MaterialRow) {
     setError(null);
     setStatus(null);
-    setPushing(m);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    document.getElementById(`queue-${m.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
   
@@ -226,18 +225,7 @@ function MaterialsPage() {
         </p>
       )}
 
-         {pushing && (
-        <StockroomPush
-          key={pushing.id}
-          m={pushing}
-          onClose={() => setPushing(null)}
-          onDone={async (message) => {
-            setPushing(null);
-            setStatus(message);
-            await queryClient.invalidateQueries({ queryKey: ["materials"] });
-          }}
-        />
-      )}
+       <StockroomQueue materials={(materials ?? []) as MaterialRow[]} onDone={(message) => setStatus(message)} />
 
       {draft && (
         <PopCard className="mb-6 p-5">
