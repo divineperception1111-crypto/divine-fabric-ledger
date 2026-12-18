@@ -32,11 +32,19 @@ const UNIT_LABEL: Record<string, string> = { cm2: "cm²", cm: "cm", count: "pcs"
 
 function guessCategory(m: MaterialRow): string {
   const t = `${m.name} ${m.notes ?? ""}`.toLowerCase();
+  if (/\bbags?\b/.test(t)) return t.includes("courier") ? "courier_bag" : "packaging_bag";
+  if (/\bbox(es)?\b/.test(t)) return "box";
   if (m.category === "elastic") return t.includes("fold") ? "foldover_elastic" : "band_elastic";
-  if (m.category === "fabric") return "main_fabric";
-  if (t.includes("bag")) return "packaging_bag";
+  if (/\bhooks?\b/.test(t)) return "hooks";
+  if (/\beyes?\b/.test(t)) return "eyes";
+  if (/\brings?\b/.test(t)) return "rings";
+  if (/slider/.test(t)) return "sliders";
+  if (/thread/.test(t)) return "thread";
+  if (/sticker/.test(t)) return t.includes("brief") ? "sticker_brief" : "sticker_bra";
+  if (/label/.test(t)) return "fabric_label";
   return "main_fabric";
 }
+
 
 /** Ledger purchase → amount in the stockroom's stored unit. */
 function stockAmount(m: MaterialRow, unit: string, widthCm: number): number {
