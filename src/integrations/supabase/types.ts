@@ -90,6 +90,7 @@ export type Database = {
           source: string | null
           taxable_amount: number
           total: number
+          user_id: string
           vendor_gstin: string | null
           vendor_name: string
         }
@@ -112,6 +113,7 @@ export type Database = {
           source?: string | null
           taxable_amount?: number
           total?: number
+          user_id?: string
           vendor_gstin?: string | null
           vendor_name: string
         }
@@ -133,6 +135,7 @@ export type Database = {
           source?: string | null
           taxable_amount?: number
           total?: number
+          user_id?: string
           vendor_gstin?: string | null
           vendor_name?: string
         }
@@ -162,6 +165,7 @@ export type Database = {
           supplier: string | null
           total_cost: number
           unit: string
+          user_id: string
           width_cm: number | null
         }
         ComputedFields: never
@@ -188,6 +192,7 @@ export type Database = {
           supplier?: string | null
           total_cost?: number
           unit?: string
+          user_id?: string
           width_cm?: number | null
         }
         Update: {
@@ -213,6 +218,7 @@ export type Database = {
           supplier?: string | null
           total_cost?: number
           unit?: string
+          user_id?: string
           width_cm?: number | null
         }
         Relationships: [

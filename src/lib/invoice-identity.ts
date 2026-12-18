@@ -7,12 +7,13 @@ export type InvoiceIdentity = {
 
 const normalize = (value: string) => value.trim().toLowerCase();
 
-export function findDuplicateInvoice(
+export function findDuplicateInvoice<T extends InvoiceIdentity>(
   candidate: InvoiceIdentity,
-  invoices: InvoiceIdentity[],
-) {
+  invoices: T[],
+): T | undefined {
   return invoices.find(
-    (invoice) => invoice.id !== candidate.id && sameInvoiceIdentity(invoice, candidate),
+    (invoice) =>
+      (candidate.id == null || invoice.id !== candidate.id) && sameInvoiceIdentity(invoice, candidate),
   );
 }
 
