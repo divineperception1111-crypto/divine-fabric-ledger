@@ -4,7 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { deleteMaterial, listMaterials, saveMaterial } from "@/lib/materials.functions";
-import { StockroomPush } from "@/components/StockroomPush";
+import { StockroomQueue } from "@/components/StockroomQueue";
 import { buildStashPayload } from "@/lib/stash";
 import type { MaterialRow } from "@/lib/stash-types";
 import { Field, PageTitle, PopButton, PopCard, PopInput, PopSelect, PopTextarea } from "@/components/pop";
