@@ -252,7 +252,7 @@ function MaterialsPage() {
               </Field>
             </div>
             <Field label="Type">
-              <PopSelect value={draft.category} onChange={(e) => set("category", e.target.value)}>
+              <PopSelect                 value={draft.category}                 onChange={(e) => {                   const c = e.target.value;                   setDraft((d) => (d ? { ...d, category: c, for_stash: !["dye", "equipment"].includes(c) } : d));                 }}               >
                 {CATEGORIES.map((c) => (
                   <option key={c} value={c}>
                     {c}
