@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useMemo, useState } from "react";
 import { Chip, PopButton, PopCard, PopInput, PopSelect } from "@/components/pop";
+import { StockPicker, bestMatch, matchScore } from "@/components/StockPicker";
 import { inr } from "@/lib/format";
 import type { MaterialRow } from "@/lib/stash-types";
 import {
@@ -71,7 +72,9 @@ function toStockAmount(m: MaterialRow, share: number, unit: Unit, widthCm: numbe
   return share;
 }
 
-type Part = { target: string; name: string; category: string; undyed: boolean; share: string };
+// label: what a split part is ("100g", "off-white"…) — helps find its own Stock Pop match.
+// auto: the destination was guessed by name, not chosen by you or remembered.
+type Part = { target: string; name: string; category: string; undyed: boolean; share: string; label: string; auto: boolean };
 type RowState = { parts: Part[]; width: string; paid: string; selected: boolean; remembered: boolean };
 type RowResult = { state: "sending" | "sent" | "error"; message: string };
 
@@ -91,17 +94,24 @@ function buildHistory(all: MaterialRow[]) {
   return history;
 }
 
+const partHint = (m: MaterialRow, p: Part) => `${p.label} ${m.name} ${m.color ?? ""}`;
+const WEAK_MATCH = 0.5;
+
 function initialRow(m: MaterialRow, history: Map<string, number>, stock: StockroomMaterial[]): RowState {
   const remembered = history.get(`${norm(m.supplier)}|${norm(m.name)}`) ?? history.get(`|${norm(m.name)}`);
   const known = remembered != null && stock.some((s) => s.id === remembered);
+  const category = guessCategory(m);
+  const guess = known ? null : bestMatch(`${m.name} ${m.color ?? ""}`, category, stock, m.supplier);
   return {
     parts: [
       {
-        target: known ? String(remembered) : "",
+        target: known ? String(remembered) : guess ? String(guess.id) : "",
         name: m.name,
-        category: guessCategory(m),
+        category,
         undyed: /undyed|white|off.?white|rfd/i.test(`${m.name} ${m.color ?? ""}`),
         share: String(baseQty(m)),
+        label: "",
+        auto: !known && guess != null,
       },
     ],
     width: m.width_cm ? String(m.width_cm) : "",
@@ -200,12 +210,6 @@ export function StockroomQueue({
     return [...map.entries()];
   }, [queue]);
 
-  const stockByCategory = useMemo(() => {
-    const map = new Map<string, StockroomMaterial[]>();
-    for (const s of stock) map.set(s.category, [...(map.get(s.category) ?? []), s]);
-    return [...map.entries()].sort(([a], [b]) => a.localeCompare(b));
-  }, [stock]);
-
   if (queue.length === 0) return null;
 
   const rowOf = (m: MaterialRow) => rows[m.id] ?? initialRow(m, history, stock);
@@ -214,18 +218,36 @@ export function StockroomQueue({
   const updatePart = (m: MaterialRow, index: number, change: Partial<Part>) =>
     update(m, (r) => ({ ...r, parts: r.parts.map((p, i) => (i === index ? { ...p, ...change } : p)) }));
 
+  /** Typing a split label ("100g") renames the new-material name and re-guesses the match, unless you picked one yourself. */
+  const relabel = (m: MaterialRow, index: number, label: string) =>
+    update(m, (r) => ({
+      ...r,
+      remembered: false,
+      parts: r.parts.map((p, i) => {
+        if (i !== index) return p;
+        const next = { ...p, label, name: `${m.name} ${label}`.trim() };
+        if (p.target && !p.auto) return next;
+        const guess = bestMatch(partHint(m, next), p.category, stock, m.supplier);
+        return { ...next, target: guess ? String(guess.id) : "", auto: guess != null };
+      }),
+    }));
+
   function split(m: MaterialRow) {
     update(m, (r) => {
       const used = r.parts.reduce((sum, p) => sum + (Number(p.share) || 0), 0);
       const first = r.parts[0];
       const extra: Part = {
         target: "",
-        name: first?.name ?? m.name,
+        name: m.name,
         category: first?.category ?? guessCategory(m),
         undyed: first?.undyed ?? false,
         share: String(Math.max(0, round2(baseQty(m) - used))),
+        label: "",
+        auto: false,
       };
-      return { ...r, parts: [...r.parts, extra] };
+      // A remembered single destination may not fit once split, so let labels re-guess it.
+      const parts = r.parts.map((p) => (r.remembered ? { ...p, auto: true } : p));
+      return { ...r, remembered: false, parts: [...parts, extra] };
     });
   }
 
@@ -370,6 +392,9 @@ export function StockroomQueue({
 
                       {row.parts.map((p, i) => {
                         const planned = plan.parts[i];
+                        const chosen = p.target && p.target !== "new" ? stock.find((s) => String(s.id) === p.target) : undefined;
+                        const weak =
+                          chosen != null && !(row.remembered && i === 0) && matchScore(partHint(m, p), chosen, m.supplier) < WEAK_MATCH;
                         return (
                           <div key={i} className="ml-6 flex flex-wrap items-center gap-2">
                             {row.parts.length > 1 && (
@@ -380,26 +405,28 @@ export function StockroomQueue({
                                   value={p.share}
                                   onChange={(e) => updatePart(m, i, { share: e.target.value })}
                                 />
-                                <span className="text-xs font-bold">{baseUnit(m)} →</span>
+                                <span className="text-xs font-bold">{baseUnit(m)}</span>
+                                <PopInput
+                                  className="w-24 px-2 py-1"
+                                  placeholder="e.g. 100g"
+                                  title="What this part is — finds its own match in Stock Pop"
+                                  value={p.label}
+                                  onChange={(e) => relabel(m, i, e.target.value)}
+                                />
+                                <span className="text-xs font-bold">→</span>
                               </>
                             )}
-                            <PopSelect
-                              className="w-auto min-w-48 px-2 py-1"
+                            <StockPicker
                               value={p.target}
-                              onChange={(e) => updatePart(m, i, { target: e.target.value })}
-                            >
-                              <option value="">{stockQuery.isLoading ? "Loading Stock Pop…" : "Choose where it goes…"}</option>
-                              <option value="new">✨ New material…</option>
-                              {stockByCategory.map(([cat, list]) => (
-                                <optgroup key={cat} label={cat.replace(/_/g, " ")}>
-                                  {list.map((s) => (
-                                    <option key={s.id} value={String(s.id)}>
-                                      #{s.id} {s.name} · {Math.round(Number(s.quantity))} {unitLabel(s.unit)}
-                                    </option>
-                                  ))}
-                                </optgroup>
-                              ))}
-                            </PopSelect>
+                              onChange={(v) => updatePart(m, i, { target: v, auto: false })}
+                              stock={stock}
+                              hint={partHint(m, p)}
+                              category={p.category}
+                              supplier={m.supplier}
+                              loading={stockQuery.isLoading}
+                            />
+                            {p.auto && !weak && <Chip className="bg-secondary">🤖 best guess — check</Chip>}
+                            {weak && <Chip className="bg-sun">⚠️ names don&apos;t look alike — double-check</Chip>}
                             {p.target === "new" && (
                               <>
                                 <PopInput
