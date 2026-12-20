@@ -19,6 +19,7 @@ const NAV = [
   { to: "/dashboard", label: "Dashboard" },
   { to: "/invoices", label: "Invoices" },
   { to: "/gst", label: "GST" },
+  { to: "/gst-file", label: "File GST" }, 
   { to: "/materials", label: "Materials" },
 ] as const;
 
