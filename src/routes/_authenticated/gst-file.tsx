@@ -5,12 +5,14 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { listInvoices } from "@/lib/invoices.functions";
 import { Chip, Field, PageTitle, PopButton, PopCard, PopInput, PopSelect } from "@/components/pop";
 import { inr, monthLabel } from "@/lib/format";
-import { readXlsx, readZipText } from "@/lib/gst/xlsx-lite";
+import { readCsv, readXlsx, readZipText, type Sheet } from "@/lib/gst/xlsx-lite";
 import {
   parseFiledGstr1,
   parseFlipkartGstReport,
-  parseFlipkartSalesReport,
+  parseAnySalesReport,
   parseGstr2B,
+  CHANNEL_LABEL,
+  type Channel,
   type FiledGstr1,
   type FlipkartGstReport,
   type Gstr2B,
@@ -34,17 +36,25 @@ export const Route = createFileRoute("/_authenticated/gst-file")({
   head: () => ({
     meta: [
       { title: "File GST — Divine Perception 11:11" },
-      { name: "description", content: "Monthly GSTR-1 and GSTR-3B values worked out from your Flipkart reports and GSTR-2B." },
+      { name: "description", content: "Monthly GSTR-1 and GSTR-3B values worked out from your Flipkart, Amazon, Myntra and website sales and GSTR-2B." },
     ],
   }),
   component: GstFilePage,
 });
 
-type SalesFile = { name: string; month: string; lines: SaleLine[]; sellerGstin: string; warnings: string[] };
+type SalesFile = { name: string; channel: Channel; month: string; lines: SaleLine[]; sellerGstin: string; warnings: string[] };
 type FiledFile = { name: string; ret: FiledGstr1 };
 
 const SETTINGS_KEY = "gst-file-settings-v1";
-const DEFAULT_SETTINGS: Settings = { zeroRatedAs: "exempt", uqc: "NOS", ecoGstin: "", returnsMode: "carry" };
+const DEFAULT_SETTINGS: Settings = {
+  zeroRatedAs: "exempt",
+  uqc: "NOS",
+  ecoGstin: "",
+  amazonEcoGstin: "",
+  myntraEcoGstin: "",
+  websiteRate: 5,
+  returnsMode: "carry",
+};
 const CARRY_KEY = "gst-carry-forward-v1";
 type SavedCarry = { after: string; rows: PosRow[] };
 
@@ -102,17 +112,34 @@ function GstFilePage() {
   async function addSales(files: FileList | null) {
     for (const f of Array.from(files ?? [])) {
       try {
-        const sheets = await readXlsx(await f.arrayBuffer());
+        const isCsv = f.name.toLowerCase().endsWith(".csv");
+        const sheets: Sheet[] = isCsv ? [readCsv(await f.text(), f.name)] : await readXlsx(await f.arrayBuffer());
         // A Flipkart "GST report" (Section … sheets) can be dropped here too.
-        const maybeFk = parseFlipkartGstReport(sheets);
+        const maybeFk = isCsv ? null : parseFlipkartGstReport(sheets);
         if (maybeFk && !sheets.some((s) => s.name.toLowerCase().includes("sales report"))) {
           setFk({ name: f.name, report: maybeFk });
           if (maybeFk.ecoGstin && !settings.ecoGstin) saveSettings({ ...settings, ecoGstin: maybeFk.ecoGstin });
           continue;
         }
-        const r = parseFlipkartSalesReport(sheets);
-        const month = guessMonth(r.lines);
-        setSales((x) => [...x.filter((s) => s.month !== month), { name: f.name, month, lines: r.lines, sellerGstin: r.sellerGstin, warnings: r.warnings }]);
+        const r = parseAnySalesReport(sheets, f.name, settings.websiteRate);
+        // Marketplace reports are one month each. A website export may cover several months,
+        // so its rows are split by invoice date.
+        const parts = new Map<string, SaleLine[]>();
+        const fileMonth = guessMonth(r.lines);
+        for (const l of r.lines) {
+          const m = r.channel === "website" ? l.docDate.slice(0, 7) || fileMonth : fileMonth;
+          parts.set(m, [...(parts.get(m) ?? []), l]);
+        }
+        const added: SalesFile[] = [...parts].map(([month, lines]) => ({
+          name: f.name,
+          channel: r.channel,
+          month,
+          lines,
+          sellerGstin: r.sellerGstin,
+          warnings: r.warnings,
+        }));
+        // Keyed by channel + month: a new file replaces the same channel's month, other channels stay.
+        setSales((x) => [...x.filter((s) => !added.some((a) => a.channel === s.channel && a.month === s.month)), ...added]);
       } catch (e) {
         fail(f.name, e);
       }
@@ -173,7 +200,7 @@ function GstFilePage() {
     if (!month || (!sales.length && !twoB)) return null;
     const filing = computeFiling({
       target: month,
-      reports: sales.map((s) => ({ month: s.month, lines: s.lines })),
+      reports: months.map((m) => ({ month: m, lines: sales.filter((s) => s.month === m).flatMap((s) => s.lines) })),
       sellerGstin,
       filed: filed.map((f) => f.ret),
       settings,
@@ -182,7 +209,7 @@ function GstFilePage() {
     const itc = twoB ? matchItc(twoB.data.docs, ledger, month) : null;
     const g3 = compute3B({ g1: filing.g1, twoB: twoB?.data ?? null, itc, openingCredit: opening, cashBalance: cash, negativeLiability: negative });
     return { ...filing, itc, g3 };
-  }, [month, sales, sellerGstin, filed, settings, twoB, ledger, opening, cash, negative, savedCarry]);
+  }, [month, months, sales, sellerGstin, filed, settings, twoB, ledger, opening, cash, negative, savedCarry]);
 
   const alreadyFiled = filed.some((f) => f.ret.period === month);
   const g1 = result?.g1;
@@ -215,11 +242,20 @@ function GstFilePage() {
 
       <div className="mb-6 grid gap-4 md:grid-cols-2">
         <Upload
-          title="1. Flipkart Sales Report (.xlsx)"
-          hint="Seller Hub → Reports → Sales Report. Add last month's too, to re-check what was filed. Flipkart's GST report (Section sheets) can go here as a cross-check."
+          title="1. Sales Reports — Flipkart, Amazon, Myntra & Website (.xlsx / .csv)"
+          hint={
+            <>
+              <span className="block">Flipkart: Seller Hub → Reports → Sales Report (.xlsx). Its GST report (Section sheets) can go here as a cross-check.</span>
+              <span className="block">Amazon: Seller Central → Reports → Tax Document Library → Merchant Tax Reports (GST MTR B2C &amp; B2B .csv)</span>
+              <span className="block">Myntra: Partner Portal → Tax Reports → GST Sales Report (.csv / .xlsx)</span>
+              <span className="block">Personal website (Lovable / Razorpay): monthly orders CSV (.csv)</span>
+              <span className="mt-1 block">Add last month's files too, to re-check what was filed.</span>
+            </>
+          }
+          accept=".xlsx,.csv,.zip,.json"
           multiple
           onFiles={addSales}
-          files={[...sales.map((s) => `${s.name} · ${monthLabel(s.month)}`), ...(fk ? [`${fk.name} · Flipkart GST report`] : [])]}
+          files={[...sales.map((s) => `${CHANNEL_LABEL[s.channel]} · ${monthLabel(s.month)} · ${s.name}`), ...(fk ? [`${fk.name} · Flipkart GST report`] : [])]}
           onClear={() => {
             setSales([]);
             setFk(null);
@@ -240,8 +276,23 @@ function GstFilePage() {
             <Field label="Month to file">
               <PopInput type="month" value={month} onChange={(e) => setTarget(e.target.value)} />
             </Field>
-            <Field label="Flipkart GSTIN for Table 14">
+            <Field label="Flipkart TCS GSTIN (Table 14)">
               <PopInput value={settings.ecoGstin} placeholder="from 'TDS and TCS credit received'" onChange={(e) => saveSettings({ ...settings, ecoGstin: e.target.value.trim().toUpperCase() })} />
+            </Field>
+            <Field label="Amazon TCS GSTIN (Table 14)">
+              <PopInput value={settings.amazonEcoGstin} placeholder="from 'TDS and TCS credit received'" onChange={(e) => saveSettings({ ...settings, amazonEcoGstin: e.target.value.trim().toUpperCase() })} />
+            </Field>
+            <Field label="Myntra TCS GSTIN (Table 14)">
+              <PopInput value={settings.myntraEcoGstin} placeholder="from 'TDS and TCS credit received'" onChange={(e) => saveSettings({ ...settings, myntraEcoGstin: e.target.value.trim().toUpperCase() })} />
+            </Field>
+            <Field label="Website GST rate when only a total is given (%)">
+              <PopInput
+                type="number"
+                min={0}
+                step="0.1"
+                value={settings.websiteRate}
+                onChange={(e) => saveSettings({ ...settings, websiteRate: Math.max(0, Number(e.target.value) || 0) })}
+              />
             </Field>
             <Field label="0% sales are">
               <PopSelect value={settings.zeroRatedAs} onChange={(e) => saveSettings({ ...settings, zeroRatedAs: e.target.value === "nil" ? "nil" : "exempt" })}>
@@ -274,7 +325,7 @@ function GstFilePage() {
       )}
 
       {!result && (
-        <PopCard className="p-8 text-center font-semibold text-muted-foreground">Upload a Flipkart Sales Report or a GSTR-2B to start.</PopCard>
+        <PopCard className="p-8 text-center font-semibold text-muted-foreground">Upload a sales report (Flipkart, Amazon, Myntra or website) or a GSTR-2B to start.</PopCard>
       )}
 
       {result && g1 && (
@@ -416,11 +467,11 @@ function GstFilePage() {
             />
           </Section>
 
-          <Section title="Table 14 — Supplies through e-commerce operators (TCS)">
+          <Section title="Table 14 — Supplies through e-commerce operators (TCS)" note="One row per marketplace. Website sales are in Tables 7, 8, 12 and 13 but not here.">
             <T
-              head={["Operator GSTIN", "Taxable", "IGST", "CGST", "SGST"]}
-              rows={g1.table14 ? [[g1.table14.etin, n2(g1.table14.taxable), n2(g1.table14.igst), n2(g1.table14.cgst), n2(g1.table14.sgst)]] : []}
-              empty="Add the Flipkart GSTIN in Settings."
+              head={["Marketplace", "Operator GSTIN", "Taxable", "IGST", "CGST", "SGST"]}
+              rows={g1.table14.map((r) => [CHANNEL_LABEL[r.channel], r.etin || "add in Settings", n2(r.taxable), n2(r.igst), n2(r.cgst), n2(r.sgst)])}
+              empty="No marketplace sales this month."
             />
             {g1.table14a.length > 0 && (
               <div className="mt-4">
@@ -447,7 +498,7 @@ function GstFilePage() {
               <p className="mt-3 text-xs font-semibold text-muted-foreground">
                 Flipkart GSTR-8 net for the month: {n2(fk.report.tcsNetTaxable)} (tax {n2(fk.report.tcsTax.igst + fk.report.tcsTax.cgst + fk.report.tcsTax.sgst)}), TCS
                 collected {n2(fk.report.tcsCollected)}. Table 14 + 14A changes ={" "}
-                {n2((g1.table14?.taxable ?? 0) + g1.table14a.reduce((t, a) => t + a.change.taxable, 0))}.
+                {n2((g1.table14.find((r) => r.channel === "flipkart")?.taxable ?? 0) + g1.table14a.reduce((t, a) => t + a.change.taxable, 0))} (Flipkart row).
               </p>
             )}
           </Section>
@@ -585,15 +636,15 @@ function GstFilePage() {
   );
 }
 
-function Upload(props: { title: string; hint: string; multiple?: boolean; files: string[]; onFiles: (f: FileList | null) => void; onClear: () => void }) {
+function Upload(props: { title: string; hint: ReactNode; accept?: string; multiple?: boolean; files: string[]; onFiles: (f: FileList | null) => void; onClear: () => void }) {
   return (
     <PopCard className="grid gap-2 p-5">
       <h2 className="font-display text-lg font-extrabold">{props.title}</h2>
-      <p className="text-xs font-semibold text-muted-foreground">{props.hint}</p>
+      <div className="text-xs font-semibold text-muted-foreground">{props.hint}</div>
       <input
         type="file"
         multiple={props.multiple ?? false}
-        accept=".xlsx,.zip,.json"
+        accept={props.accept ?? ".xlsx,.zip,.json"}
         className="text-sm font-semibold"
         onChange={(e) => {
           props.onFiles(e.target.files);
