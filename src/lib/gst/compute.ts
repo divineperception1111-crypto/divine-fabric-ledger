@@ -11,18 +11,24 @@
  *    · "table10": the shortfall is taken off the most relevant earlier month for the same
  *      POS + rate through Table 10 (B2CS amendment): first the months the returned orders were
  *      sold in, then the latest earlier month. Anything that can't be placed is "not placed".
- *  - Table 14 mirrors Table 7 for marketplace sales; Table 14A mirrors the Table 10 changes.
+ *  - Table 14 mirrors Table 7, one row per marketplace GSTIN (Flipkart, Amazon, Myntra). Sales on your
+ *    own website go in Tables 7, 8, 12 and 13 but never in Table 14. Table 14A mirrors Table 10 (Flipkart).
  *  - 3B 3.1(a) = Table 7 + net change from Table 10 (what the portal auto-fills).
  *  - ITC comes from the GSTR-2B summary (credit notes netted), matched against the ledger.
  *  - Payment follows the Rule 88A order: IGST credit first, then CGST, then SGST; RCM in cash.
  */
-import { r2, type FiledGstr1, type Gstr2B, type SaleLine, type Tax4, type TwoBDoc, zero4 } from "./parse";
+import { CHANNEL_LABEL, r2, type Channel, type FiledGstr1, type Gstr2B, type SaleLine, type Tax4, type TwoBDoc, zero4 } from "./parse";
 
 export type { Amt };
 export type Settings = {
   zeroRatedAs: "exempt" | "nil";
   uqc: string;
+  /** Flipkart's GSTIN for Table 14. */
   ecoGstin: string;
+  amazonEcoGstin: string;
+  myntraEcoGstin: string;
+  /** GST rate used for website rows that have only a tax-inclusive total. */
+  websiteRate: number;
   /** What to do when returns push a state below zero. */
   returnsMode: "carry" | "table10";
 };
@@ -72,9 +78,10 @@ export type Gstr1Result = {
   table12b2bPlaceholder: boolean;
   b2bLines: SaleLine[];
   table13: DocRange[];
-  table14: (Amt & { etin: string }) | null;
+  /** One row per marketplace. etin is "" when its GSTIN isn't in Settings yet. */
+  table14: (Amt & { etin: string; channel: Channel })[];
   table14a: { month: string; etin: string; original: Amt | null; revised: Amt | null; change: Amt }[];
-  marketplaceNet: Amt; // all taxable marketplace lines, the figure Flipkart's GSTR-8 reports
+  marketplaceNet: Amt; // all taxable Flipkart lines, the figure Flipkart's GSTR-8 reports
   warnings: string[];
 };
 
@@ -179,10 +186,19 @@ export function computeGstr1(input: {
   const ownState = input.sellerGstin.slice(0, 2);
   if (!/^\d{2}$/.test(ownState)) warnings.push("Couldn't read your GSTIN from the sales report, so intra-state sales can't be told apart.");
 
-  const b2bLines = input.lines.filter((l) => l.buyerGstin);
+  // Website rows worked out from a tax-inclusive total: IGST for other states, CGST + SGST for your own.
+  const lines = input.lines.map((l) => {
+    if (!l.splitLater || !l.pos) return l;
+    const t = l.igst + l.cgst + l.sgst;
+    return l.pos === ownState ? { ...l, igst: 0, cgst: t / 2, sgst: t / 2 } : { ...l, igst: t, cgst: 0, sgst: 0 };
+  });
+  if (input.lines.some((l) => l.splitLater) && !/^\d{2}$/.test(ownState))
+    warnings.push("Website tax can't be split into CGST + SGST until your GSTIN is known. Add a Flipkart report or a filed GSTR-1 too.");
+
+  const b2bLines = lines.filter((l) => l.buyerGstin);
   if (b2bLines.length)
     warnings.push(`${b2bLines.length} sale row(s) carry a buyer GSTIN (B2B). Enter them invoice-wise in Table 4; they are left out of Table 7.`);
-  const b2c = input.lines.filter((l) => !l.buyerGstin && l.pos);
+  const b2c = lines.filter((l) => !l.buyerGstin && l.pos);
 
   const outOfMonth = b2c.filter((l) => l.docDate && l.docDate.slice(0, 7) !== month);
   if (outOfMonth.length) warnings.push(`${outOfMonth.length} row(s) are dated outside ${month}. Check you picked the right month and report.`);
@@ -358,7 +374,7 @@ export function computeGstr1(input: {
     );
   const table12b2c = hsnRows(b2cForHsn);
   const table12b2b = hsnRows(b2bLines);
-  if (table12b2c.some((r) => r.hsn === "UNKNOWN")) warnings.push("Some rows have no HSN code — fix them on Flipkart before filing.");
+  if (table12b2c.some((r) => r.hsn === "UNKNOWN")) warnings.push("Some rows have no HSN code — fix them in the marketplace listing or website export before filing.");
   const negHsn = [...table12b2c, ...table12b2b].filter((r) => r.taxable < -EPS || r.qty < 0);
   if (negHsn.length)
     warnings.push(
@@ -378,20 +394,72 @@ export function computeGstr1(input: {
     }
   }
 
-  // Table 14 / 14A — marketplace (TCS) supplies mirror Table 7 / Table 10.
-  const t7Total = zeroAmt();
-  for (const r of table7) addAmt(t7Total, r);
-  const etin = settings.ecoGstin.trim().toUpperCase();
-  const table14 = etin ? { etin, ...roundAmt(t7Total) } : null;
-  if (!etin) warnings.push("Add the marketplace's GSTIN (Settings) to get Table 14.");
+  // Table 14 / 14A — marketplace (TCS) supplies mirror Table 7 / Table 10, one row per marketplace.
+  // Table 7 nets all channels per state + rate, so each state's Table 7 value is shared out by each
+  // channel's own positive sales there. Website sales are left out of Table 14.
+  const etinFor = (ch: Channel, l?: SaleLine) =>
+    (l?.ecoGstin ||
+      (ch === "flipkart" ? settings.ecoGstin : ch === "amazon" ? settings.amazonEcoGstin : ch === "myntra" ? settings.myntraEcoGstin : "") ||
+      "")
+      .trim()
+      .toUpperCase();
+  const byKeyChannel = new Map<string, Map<Channel, Amt>>();
+  for (const l of b2c) {
+    if (l.rate === 0) continue;
+    const k = groupKey(l.pos!, l.rate, l.pos === ownState);
+    const m = byKeyChannel.get(k) ?? new Map<Channel, Amt>();
+    const a = m.get(l.channel) ?? zeroAmt();
+    addAmt(a, l);
+    m.set(l.channel, a);
+    byKeyChannel.set(k, m);
+  }
+  const t14 = new Map<Channel, Amt>();
+  const mixed: string[] = [];
+  let unshared = false;
+  for (const r of table7) {
+    const m = byKeyChannel.get(keyOf(r));
+    const pos = [...(m ?? new Map<Channel, Amt>())].filter(([, a]) => a.taxable > EPS);
+    const sum = pos.reduce((t, [, a]) => t + a.taxable, 0);
+    if (m && [...m.values()].some((a) => a.taxable < -EPS) && pos.length) mixed.push(r.pos);
+    if (sum <= EPS) {
+      // Only a balance carried from earlier months — those months were Flipkart sales.
+      unshared = true;
+      const a = t14.get("flipkart") ?? zeroAmt();
+      addAmt(a, r);
+      t14.set("flipkart", a);
+      continue;
+    }
+    for (const [ch, a] of pos) {
+      const f = a.taxable / sum;
+      const cur = t14.get(ch) ?? zeroAmt();
+      addAmt(cur, { taxable: r.taxable * f, igst: r.igst * f, cgst: r.cgst * f, sgst: r.sgst * f, cess: r.cess * f });
+      t14.set(ch, cur);
+    }
+  }
+  const table14: Gstr1Result["table14"] = [];
+  for (const ch of ["flipkart", "amazon", "myntra"] as const) {
+    const a = t14.get(ch);
+    if (!a || Math.abs(a.taxable) <= EPS) continue;
+    const etin = etinFor(ch, b2c.find((l) => l.channel === ch && l.ecoGstin));
+    if (!etin) warnings.push(`Add ${CHANNEL_LABEL[ch]}'s GSTIN in Settings to fill its Table 14 row.`);
+    table14.push({ etin, channel: ch, ...roundAmt(a) });
+  }
+  if (mixed.length)
+    warnings.push(
+      `In ${[...new Set(mixed)].join(", ")}, returns on one channel were netted against another channel's sales in Table 7. Table 14 shares that state by each channel's own sales — check it with your CA.`,
+    );
+  if (unshared && table14.length > 1)
+    warnings.push("A balance carried from earlier months with no sales this month was put on Flipkart's Table 14 row.");
+  const etin = etinFor("flipkart");
   const table14a = table14aFor(table10, input.filed, settings.ecoGstin);
+  const known = new Set([etin, etinFor("amazon"), etinFor("myntra")].filter(Boolean));
   for (const f of input.filed) {
-    if (etin && f.eco.some((e) => e.etin && e.etin.toUpperCase() !== etin))
-      warnings.push(`Your ${f.period} GSTR-1 used marketplace GSTIN ${f.eco.map((e) => e.etin).join(", ")}, which differs from the one in Settings (${etin}).`);
+    if (known.size && f.eco.some((e) => e.etin && !known.has(e.etin.toUpperCase())))
+      warnings.push(`Your ${f.period} GSTR-1 used marketplace GSTIN ${f.eco.map((e) => e.etin).join(", ")}, which isn't one of the GSTINs in Settings.`);
   }
 
   const marketplaceNet = zeroAmt();
-  for (const l of b2c) if (l.rate > 0) addAmt(marketplaceNet, l);
+  for (const l of b2c) if (l.rate > 0 && l.channel === "flipkart") addAmt(marketplaceNet, l);
 
   return {
     month,
