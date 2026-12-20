@@ -149,3 +149,55 @@ export async function readXlsx(buf: ArrayBuffer): Promise<Sheet[]> {
   }
   return sheets;
 }
+
+/**
+ * Read a .csv file into the same Sheet shape as readXlsx (one sheet).
+ * Handles quoted fields with commas, doubled quotes ("") and line breaks inside quotes.
+ * Numbers stay as text; the parsers turn them into numbers.
+ */
+export function readCsv(text: string, name = "CSV"): Sheet {
+  const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text; // drop a UTF-8 BOM
+  // Most exports use commas; some use semicolons or tabs. Pick the one the header row uses most.
+  const firstLine = src.split(/\r?\n/, 1)[0] ?? "";
+  const count = (ch: string) => firstLine.split(ch).length - 1;
+  const sep = [",", ";", "\t"].sort((a, b) => count(b) - count(a))[0] ?? ",";
+  const rows: Cell[][] = [];
+  let row: Cell[] = [];
+  let field = "";
+  let quoted = false;
+  let i = 0;
+  const endField = () => {
+    const v = field.trim();
+    row.push(v === "" ? null : v);
+    field = "";
+  };
+  const endRow = () => {
+    endField();
+    if (row.some((c) => c !== null)) rows.push(row);
+    row = [];
+  };
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          field += '"';
+          i += 2;
+          continue;
+        }
+        quoted = false;
+      } else field += ch;
+      i++;
+      continue;
+    }
+    if (ch === '"' && field.trim() === "") {
+      field = "";
+      quoted = true;
+    } else if (ch === sep) endField();
+    else if (ch === "\n") endRow();
+    else if (ch !== "\r") field += ch;
+    i++;
+  }
+  if (field !== "" || row.length) endRow();
+  return { name, rows };
+}
