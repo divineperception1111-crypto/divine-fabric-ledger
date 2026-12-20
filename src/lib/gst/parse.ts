@@ -20,7 +20,9 @@ export const num = (v: Cell | undefined): number => {
 export const str = (v: Cell | undefined): string => (v == null ? "" : String(v).trim());
 export const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
-const normHead = (v: Cell | undefined) => str(v).toLowerCase().replace(/\s+/g, " ").trim();
+const normHead = (v: Cell | undefined) => str(v).toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim();
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 /** Excel serial date or text date → "YYYY-MM-DD" (or "" if unknown). */
 export function isoDate(v: Cell | undefined): string {
@@ -32,8 +34,15 @@ export function isoDate(v: Cell | undefined): string {
   const s = String(v).trim();
   let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
   if (m) return `${m[1]}-${m[2]}-${m[3]}`;
-  m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/.exec(s);
+  m = /^(\d{4})[/.](\d{1,2})[/.](\d{1,2})/.exec(s);
+  if (m) return `${m[1]}-${(m[2] ?? "").padStart(2, "0")}-${(m[3] ?? "").padStart(2, "0")}`;
+  m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})/.exec(s);
   if (m) return `${m[3]}-${(m[2] ?? "").padStart(2, "0")}-${(m[1] ?? "").padStart(2, "0")}`;
+  m = /^(\d{1,2})[\s/-]([A-Za-z]{3})[A-Za-z]*[\s/,-]+(\d{4})/.exec(s);
+  if (m) {
+    const mon = MONTHS.indexOf((m[2] ?? "").toLowerCase()) + 1;
+    if (mon > 0) return `${m[3]}-${String(mon).padStart(2, "0")}-${(m[1] ?? "").padStart(2, "0")}`;
+  }
   return "";
 }
 
@@ -81,7 +90,15 @@ function colFinder(heads: string[]) {
 
 // ───────────────────────── Flipkart sales report ─────────────────────────
 
+export type Channel = "flipkart" | "amazon" | "myntra" | "website";
+export const CHANNEL_LABEL: Record<Channel, string> = { flipkart: "Flipkart", amazon: "Amazon", myntra: "Myntra", website: "Website" };
+
 export type SaleLine = {
+  channel: Channel;
+  /** Marketplace (e-commerce operator) GSTIN for Table 14. "" = take it from Settings; website sales never go in Table 14. */
+  ecoGstin: string;
+  /** Tax was worked out from a tax-inclusive total: the calculator splits it into IGST or CGST + SGST from your own state. */
+  splitLater?: boolean;
   kind: "sale" | "return" | "cashback";
   docType: "invoice" | "credit" | "debit";
   docNo: string;
@@ -103,7 +120,7 @@ export type SaleLine = {
   sellerGstin: string;
 };
 
-export type SalesReport = { lines: SaleLine[]; sellerGstin: string; warnings: string[] };
+export type SalesReport = { lines: SaleLine[]; sellerGstin: string; warnings: string[]; channel: Channel };
 
 export function parseFlipkartSalesReport(sheets: Sheet[]): SalesReport {
   const warnings: string[] = [];
@@ -163,6 +180,8 @@ export function parseFlipkartSalesReport(sheets: Sheet[]): SalesReport {
       const seller = str(row[col.seller]);
       if (seller) sellerGstin ||= seller;
       lines.push({
+        channel: "flipkart",
+        ecoGstin: "",
         kind: isReturn ? "return" : "sale",
         docType: isReturn ? "credit" : "invoice",
         docNo: str(row[col.inv]),
@@ -220,6 +239,8 @@ export function parseFlipkartSalesReport(sheets: Sheet[]): SalesReport {
       rate = snapRate(rate);
       const state = str(row[col.state]);
       lines.push({
+        channel: "flipkart",
+        ecoGstin: "",
         kind: "cashback",
         docType: type.startsWith("debit") ? "debit" : "credit",
         docNo: str(row[col.id]),
@@ -258,7 +279,214 @@ export function parseFlipkartSalesReport(sheets: Sheet[]): SalesReport {
     } else warnings.push(`Cashback note ${l.docNo} (order ${l.orderId}) has no matching sale/return row, so its HSN is unknown.`);
   }
 
-  return { lines, sellerGstin: sellerGstin.toUpperCase(), warnings };
+  return { lines, sellerGstin: sellerGstin.toUpperCase(), warnings, channel: "flipkart" };
+}
+
+// ─────────────── Amazon MTR, Myntra GST report, own website orders ───────────────
+//
+// Column names differ between exports, so each field lists the headers it accepts (case and
+// underscores ignored). Exact names are tried first, then "starts with".
+
+type Cols = Record<string, number>;
+const COLS = {
+  type: ["transaction type", "event type", "order type", "type", "return type", "order status", "status", "payment status"],
+  invoice: ["invoice number", "invoice no", "invoice no.", "invoice id", "buyer invoice id", "seller invoice number", "invoice"],
+  creditNote: ["credit note no", "credit note number", "credit note id", "return invoice number", "cn number"],
+  invoiceDate: ["invoice date", "buyer invoice date", "order invoice date", "seller invoice date"],
+  creditDate: ["credit note date", "return date", "refund date", "return invoice date"],
+  orderDate: ["order date", "created at", "order created date", "date"],
+  order: ["order id", "order number", "seller order id", "order release id", "razorpay order id"],
+  item: ["order item id", "shipment item id", "line item id", "item id", "sku code"],
+  hsn: ["hsn/sac", "hsn code", "hsn", "hsn sac"],
+  qty: ["quantity", "qty", "item quantity", "units"],
+  taxable: ["tax exclusive gross", "taxable value", "taxable amount", "taxable", "amount before tax", "net taxable value"],
+  total: ["invoice amount", "total amount", "order total", "grand total", "amount paid", "total"],
+  rate: ["gst rate", "tax rate", "gst %", "gst percent", "tax %"],
+  igstRate: ["igst rate", "igst %"],
+  cgstRate: ["cgst rate", "cgst %"],
+  sgstRate: ["sgst rate", "sgst %", "utgst rate"],
+  igst: ["igst amount", "igst", "igst tax"],
+  cgst: ["cgst amount", "cgst", "cgst tax"],
+  sgst: ["sgst amount", "sgst", "sgst tax", "sgst/utgst amount"],
+  utgst: ["utgst amount", "utgst"],
+  cess: ["compensatory cess amount", "cess amount", "cess"],
+  state: ["ship to state", "delivery state", "customer delivery state", "shipping state", "state", "customer state", "place of supply"],
+  stateCode: ["ship to state code", "state code", "pos code", "delivery state code"],
+  buyerGstin: ["customer bill to gstid", "buyer gstin", "customer gstin", "business gst number", "gstin of buyer"],
+  seller: ["seller gstin", "supplier gstin", "gstin of seller"],
+} as const;
+
+function pickCols(heads: string[]): Cols {
+  const c = colFinder(heads);
+  const out: Cols = {};
+  for (const [k, names] of Object.entries(COLS)) out[k] = c(...names);
+  return out;
+}
+
+function headerRow(sheet: Sheet, test: (heads: string[]) => boolean) {
+  for (let i = 0; i < Math.min(sheet.rows.length, 30); i++) {
+    const heads = (sheet.rows[i] ?? []).map(normHead);
+    if (test(heads)) return { index: i, heads };
+  }
+  return null;
+}
+const has = (heads: string[], ...names: string[]) => names.every((n) => heads.some((h) => h === n || h.startsWith(n)));
+
+/** Which channel a sheet comes from, judged by its column headers (and the file name as a tiebreak). */
+export function detectChannel(sheet: Sheet, fileName = ""): { channel: Channel; index: number; heads: string[] } | null {
+  const amazon = headerRow(sheet, (h) => has(h, "transaction type", "ship to state") && (has(h, "tax exclusive gross") || has(h, "hsn/sac")));
+  if (amazon) return { channel: "amazon", ...amazon };
+  const myntra = headerRow(
+    sheet,
+    (h) =>
+      (has(h, "order release id") || has(h, "seller order id") || has(h, "myntra") || /myntra/i.test(fileName)) &&
+      h.some((x) => /state/.test(x)) &&
+      h.some((x) => /igst|cgst|taxable/.test(x)),
+  );
+  if (myntra) return { channel: "myntra", ...myntra };
+  const site = headerRow(
+    sheet,
+    (h) =>
+      (has(h, "invoice no") || has(h, "invoice number") || has(h, "order id")) &&
+      h.some((x) => /state/.test(x)) &&
+      (has(h, "total amount") || has(h, "taxable value") || has(h, "taxable amount") || has(h, "total")),
+  );
+  if (site) return { channel: "website", ...site };
+  return null;
+}
+
+/**
+ * Amazon "Merchant Tax Report" (MTR B2C / B2B), Myntra GST sales/returns report, or your own website's
+ * monthly orders CSV. Website rows with only a tax-inclusive total are split back using the rate column
+ * (or `defaultRate`, 5% unless you change it).
+ */
+export function parseChannelSales(sheets: Sheet[], fileName = "", defaultRate = 5): SalesReport {
+  const warnings: string[] = [];
+  const lines: SaleLine[] = [];
+  let sellerGstin = "";
+  let channel: Channel | null = null;
+  // A file named like "returns" (Myntra exports sales and returns separately) is all returns.
+  const fileIsReturns = /return|rto|refund/i.test(fileName);
+
+  for (const sheet of sheets) {
+    const d = detectChannel(sheet, fileName);
+    if (!d) continue;
+    if (channel && channel !== d.channel) {
+      warnings.push(`Sheet "${sheet.name}" looks like a ${CHANNEL_LABEL[d.channel]} report; only ${CHANNEL_LABEL[channel]} sheets were read. Upload it as its own file.`);
+      continue;
+    }
+    channel = d.channel;
+    const col = pickCols(d.heads);
+    const at = (row: Cell[], k: keyof typeof COLS) => (col[k]! >= 0 ? row[col[k]!] : null);
+    const hasTaxCols = col.igst! >= 0 || col.cgst! >= 0 || col.sgst! >= 0;
+    let defaulted = 0;
+    let skipped = 0;
+
+    for (const row of sheet.rows.slice(d.index + 1)) {
+      if (!row.some((c) => c != null && c !== "")) continue;
+      const type = str(at(row, "type")).toLowerCase();
+      if (/total/.test(str(row[0]).toLowerCase())) continue; // summary rows at the bottom
+      if (/replacement|fail|pending|unpaid|abandon|draft|awaiting/.test(type)) {
+        skipped++;
+        continue;
+      }
+      // Amazon: "Refund" and "Cancel" rows undo a sale. Website: a status like "cancelled" before
+      // payment means no sale at all, so it's skipped unless the row shows a refund.
+      let isReturn = fileIsReturns || /refund|return|rto|credit/.test(type);
+      if (!isReturn && /cancel/.test(type)) {
+        if (d.channel === "website") {
+          skipped++;
+          continue;
+        }
+        isReturn = true;
+      }
+      const fix = (v: number) => (isReturn ? -Math.abs(v) : Math.abs(v));
+
+      let rate = num(at(row, "rate")) || num(at(row, "igstRate")) || num(at(row, "cgstRate")) + num(at(row, "sgstRate"));
+      if (rate > 0 && rate < 1) rate *= 100; // 0.05 → 5
+      let taxable = num(at(row, "taxable"));
+      let igst = num(at(row, "igst"));
+      let cgst = num(at(row, "cgst"));
+      let sgst = num(at(row, "sgst")) + num(at(row, "utgst"));
+      const cess = num(at(row, "cess"));
+      let splitLater = false;
+      if (!rate && taxable) rate = (Math.abs(igst + cgst + sgst) / Math.abs(taxable)) * 100;
+      if (!taxable) {
+        const total = num(at(row, "total"));
+        if (!total) continue;
+        if (!rate) {
+          rate = defaultRate;
+          defaulted++;
+        }
+        if (hasTaxCols && igst + cgst + sgst) taxable = total - igst - cgst - sgst - cess;
+        else {
+          taxable = total / (1 + rate / 100);
+          const t = total - taxable;
+          igst = t; // split into IGST or CGST + SGST once your own state is known
+          cgst = 0;
+          sgst = 0;
+          splitLater = true;
+        }
+      } else if (!hasTaxCols && rate) {
+        igst = (taxable * rate) / 100;
+        splitLater = true;
+      }
+      rate = snapRate(rate);
+
+      const code = str(at(row, "stateCode"));
+      const state = str(at(row, "state"));
+      const pos = (/^\d{1,2}$/.test(code) ? stateCode(code.padStart(2, "0")) : null) ?? stateCode(state);
+      const order = str(at(row, "order"));
+      if (!pos) warnings.push(`Unknown delivery state "${state || code}" on ${order || "a row"}.`);
+      const seller = str(at(row, "seller"));
+      if (seller) sellerGstin ||= seller;
+      const invNo = str(at(row, "invoice"));
+      const cnNo = str(at(row, "creditNote"));
+      const invDate = isoDate(at(row, "invoiceDate")) || isoDate(at(row, "orderDate"));
+      const cnDate = isoDate(at(row, "creditDate"));
+      lines.push({
+        channel: d.channel,
+        ecoGstin: "",
+        splitLater,
+        kind: isReturn ? "return" : "sale",
+        docType: isReturn ? "credit" : "invoice",
+        // A return without its own credit-note number keeps the invoice number but isn't listed as a new invoice in Table 13.
+        docNo: isReturn ? cnNo : invNo,
+        docDate: isReturn ? cnDate || invDate : invDate,
+        orderId: order,
+        orderItemId: str(at(row, "item")),
+        orderMonth: (isoDate(at(row, "orderDate")) || invDate).slice(0, 7),
+        hsn: str(at(row, "hsn")),
+        qty: (isReturn ? -1 : 1) * Math.abs(num(at(row, "qty")) || 1),
+        taxable: fix(taxable),
+        igst: fix(igst),
+        cgst: fix(cgst),
+        sgst: fix(sgst),
+        cess: fix(cess),
+        rate,
+        state,
+        pos,
+        buyerGstin: gstinOrEmpty(at(row, "buyerGstin")),
+        sellerGstin: seller,
+      });
+    }
+    if (defaulted) warnings.push(`${defaulted} row(s) had no GST rate, so ${defaultRate}% was assumed and the tax was taken out of the total.`);
+    if (skipped) warnings.push(`${skipped} row(s) were skipped (unpaid, failed, cancelled before payment or free replacement).`);
+  }
+  if (!channel)
+    throw new Error(
+      "Couldn't tell which report this is. Expected a Flipkart Sales Report, an Amazon MTR, a Myntra GST report or your website's orders file.",
+    );
+  if (channel === "website" && !lines.some((l) => l.hsn)) warnings.push("The website file has no HSN column, so Table 12 will show those sales as UNKNOWN.");
+  if (channel === "myntra")
+    warnings.push("Myntra's columns were matched by name. Check the first month's totals against Myntra's own GST summary.");
+  return { lines, sellerGstin: sellerGstin.toUpperCase(), warnings, channel };
+}
+
+/** Any sales file from Box 1: Flipkart's Sales Report, or Amazon / Myntra / website. */
+export function parseAnySalesReport(sheets: Sheet[], fileName = "", defaultRate = 5): SalesReport {
+  if (sheets.some((s) => findHeader(s, ["event type", "customer's delivery state"]))) return parseFlipkartSalesReport(sheets);
+  return parseChannelSales(sheets, fileName, defaultRate);
 }
 
 // ───────────────────── Flipkart GST report (optional) ─────────────────────
