@@ -447,10 +447,14 @@ export function parseChannelSales(sheets: Sheet[], _fileName = "", defaultRate =
         // return / RTO / cancel, or a negative taxable value = return; anything else = sale
         isReturn = /return|rto|cancel/.test(type) || taxable < 0;
       } else if (d.channel === "website") {
-        if (/refund|cancel/.test(type)) {
-          isReturn = true;
-          if (/cancel/.test(type)) siteCancelled++;
-        } else if (!type || /^paid/.test(type)) isReturn = false;
+        // "cancelled" = an unpaid checkout that never got a tax invoice: ignore it.
+        // Only "refunded" / "returned" undo a sale.
+        if (/cancel/.test(type)) {
+          siteCancelled++;
+          continue;
+        }
+        if (/refund|return/.test(type)) isReturn = true;
+        else if (!type || /^paid/.test(type)) isReturn = false;
         else {
           skip(typeRaw);
           continue;
@@ -532,19 +536,19 @@ export function parseChannelSales(sheets: Sheet[], _fileName = "", defaultRate =
       });
     }
     if (defaulted) warnings.push(`${defaulted} row(s) had no GST Rate, so ${defaultRate}% was assumed and the tax was taken out of Total Amount.`);
-    for (const [why, n] of skipped) warnings.push(`${n} row(s) with status "${why}" were skipped (not paid, refunded or cancelled).`);
+    for (const [why, n] of skipped) warnings.push(`${n} row(s) with status "${why}" were skipped (not paid, refunded or returned).`);
     if (d.channel === "myntra") {
       // A return that reuses a sale's invoice number in the same file is the original invoice, not a new note.
       const saleNos = new Set(lines.filter((l) => l.kind === "sale" && l.docNo).map((l) => l.docNo));
       for (const l of lines) if (l.kind === "return" && saleNos.has(l.docNo)) l.docNo = "";
     }
     if (d.channel === "website") {
-      if (siteCancelled) warnings.push(`${siteCancelled} cancelled website row(s) were counted as returns. If an order was cancelled before it was paid, delete that row from the file.`);
+      if (siteCancelled) warnings.push(`${siteCancelled} cancelled website row(s) were skipped (unpaid checkouts, no tax invoice). If a paid order was cancelled and refunded, mark it "refunded" in the file.`);
       const paid = new Set(lines.filter((l) => l.kind === "sale").map((l) => l.orderId));
       const lonely = [...new Set(lines.filter((l) => l.kind === "return" && !paid.has(l.orderId)).map((l) => l.orderId))];
       if (lonely.length)
         warnings.push(
-          `${lonely.length} refunded/cancelled invoice(s) have no "paid" row in this file (${lonely.slice(0, 5).join(", ")}${lonely.length > 5 ? "…" : ""}). If the sale was in an earlier month that's right; if your export shows each order only once with its latest status, that sale was never counted and this month comes out too low.`,
+          `${lonely.length} refunded/returned invoice(s) have no "paid" row in this file (${lonely.slice(0, 5).join(", ")}${lonely.length > 5 ? "…" : ""}). If the sale was in an earlier month that's right; if your export shows each order only once with its latest status, that sale was never counted and this month comes out too low.`,
         );
     }
   }
