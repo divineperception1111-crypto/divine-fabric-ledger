@@ -247,9 +247,8 @@ function GstFilePage() {
             <>
               <span className="block">Flipkart: Seller Hub → Reports → Sales Report (.xlsx). Its GST report (Section sheets) can go here as a cross-check.</span>
               <span className="block">Amazon: Seller Central → Reports → Tax Document Library → Merchant Tax Reports (GST MTR B2C &amp; B2B .csv)</span>
-              <span className="block">Myntra: Partner Portal → Tax Reports → GST Sales Report (.csv / .xlsx) — needs invoice_number, customer_state, taxable_value</span>
-              <span className="block">Personal website: orders export (.csv) with Invoice No, Order Date, Status, Delivery State, Total Amount (HSN, Quantity, GST Rate optional)</span>
-              <span className="mt-1 block">Add last month's files too, to re-check what was filed.</span>
+                           <span className="block">Myntra: Partner Portal → Tax Reports → GST Sales Report (.csv / .xlsx) — needs invoice_number, customer_state, taxable_value</span>
+              <span className="block">Personal website: orders export (.csv) with Invoice No, Order Date, Status, Delivery State, Total Amount (HSN, Quantity, GST Rate optional)</span>              <span className="mt-1 block">Add last month's files too, to re-check what was filed.</span>
             </>
           }
           accept=".xlsx,.csv,.zip,.json"
