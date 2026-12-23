@@ -90,3 +90,23 @@ export const setMaterialDesignStatus = createServerFn({ method: "POST" })
     if (error) throw new Error(error.message);
     return { ok: true };
   });
+
+// Swap a material's photo (from the camera pop-up). Colour is only filled when it was empty.
+export const setMaterialImage = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) =>
+    z
+      .object({
+        id: z.string().uuid(),
+        image_path: z.string().min(1).max(300),
+        color: z.string().max(60).nullable(),
+      })
+      .parse(input),
+  )
+  .handler(async ({ data, context }) => {
+    const values: { image_path: string; color?: string } = { image_path: data.image_path };
+    if (data.color) values.color = data.color;
+    const { error } = await context.supabase.from("materials").update(values).eq("id", data.id);
+    if (error) throw new Error(error.message);
+    return { ok: true };
+  });
