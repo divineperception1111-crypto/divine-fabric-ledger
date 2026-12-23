@@ -47,12 +47,25 @@ export const Route = createFileRoute("/api/public/stockroom-queue")({
         const { data, error } = await db
           .from("materials")
           .select(
-            "id, name, category, color, supplier, quantity, unit, width_cm, length_m, total_cost, notes, stash_status, purchase_date, created_at, invoices(invoice_number, vendor_name, invoice_date)",
+            "id, name, category, color, supplier, quantity, unit, width_cm, length_m, total_cost, notes, stash_status, purchase_date, created_at, image_path, invoices(invoice_number, vendor_name, invoice_date)",
           )
           .eq("for_stash", true)
           .order("created_at");
         if (error) return Response.json({ error: error.message }, { status: 500 });
         const rows = data ?? [];
+
+        // 30-minute photo links so Stock Pop can show and copy each picture.
+        const photoPaths = rows
+          .filter((m) => m.stash_status !== "pushed")
+          .map((m) => m.image_path)
+          .filter((p): p is string => !!p && !p.startsWith("/"));
+        const signed = new Map<string, string>();
+        if (photoPaths.length > 0) {
+          const { data: urls } = await db.storage.from("material-images").createSignedUrls(photoPaths, 60 * 30);
+          for (const u of urls ?? []) if (u.path && u.signedUrl) signed.set(u.path, u.signedUrl);
+        }
+        const origin = new URL(request.url).origin;
+        const photoUrl = (p: string | null) => (!p ? null : p.startsWith("/") ? `${origin}${p}` : (signed.get(p) ?? null));
 
         // Where the same item went last time (only items sent to a single material).
         const history = new Map<string, number>();
@@ -82,6 +95,7 @@ export const Route = createFileRoute("/api/public/stockroom-queue")({
             invoice_number: m.invoices?.invoice_number ?? null,
             last_sent_to:
               history.get(`${norm(m.supplier)}|${norm(m.name)}`) ?? history.get(`|${norm(m.name)}`) ?? null,
+            image_url: photoUrl(m.image_path),
           }));
         return Response.json({ items }, { headers: { "Cache-Control": "no-store" } });
       },
