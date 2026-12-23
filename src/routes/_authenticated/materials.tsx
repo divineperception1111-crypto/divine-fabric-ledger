@@ -3,7 +3,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import { deleteMaterial, listMaterials, saveMaterial } from "@/lib/materials.functions";
+import { deleteMaterial, listMaterials, saveMaterial, setMaterialImage } from "@/lib/materials.functions";
+import { PhotoCapture, type PhotoResult } from "@/components/PhotoCapture";
 import { StockroomQueue } from "@/components/StockroomQueue";
 import { buildStashPayload } from "@/lib/stash";
 import type { MaterialRow } from "@/lib/stash-types";
@@ -78,6 +79,7 @@ function MaterialsPage() {
   const listFn = useServerFn(listMaterials);
   const saveFn = useServerFn(saveMaterial);
   const deleteFn = useServerFn(deleteMaterial);
+  const setImageFn = useServerFn(setMaterialImage);
 
   const queryClient = useQueryClient();
 
@@ -86,6 +88,8 @@ function MaterialsPage() {
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("all");
+  // Camera pop-up: either for a card in the list, or for the open edit form.
+  const [photoFor, setPhotoFor] = useState<MaterialRow | "draft" | null>(null);
 
   // Live converter preview — mirrors the database trigger.
   const preview = useMemo(() => {
@@ -113,20 +117,41 @@ function MaterialsPage() {
     setDraft((d) => (d ? { ...d, [key]: value } : d));
   }
 
-  async function handleImage(file: File) {
-    if (!draft) return;
-    try {
-      const ext = file.name.split(".").pop()?.toLowerCase() ?? "jpg";
-      const path = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-      const { error: upErr } = await supabase.storage
-        .from("material-images")
-        .upload(path, file, { contentType: file.type || "image/jpeg" });
-      if (upErr) throw new Error(upErr.message);
-      set("image_path", path);
-      setStatus("Photo attached 📸");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Upload failed.");
+  async function uploadPhoto(blob: Blob) {
+    const path = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+    const { error: upErr } = await supabase.storage
+      .from("material-images")
+      .upload(path, blob, { contentType: blob.type || "image/jpeg" });
+    if (upErr) throw new Error(upErr.message);
+    return path;
+  }
+
+  async function handlePhoto({ blob, suggestion }: PhotoResult) {
+    if (!photoFor) return;
+    setError(null);
+    const path = await uploadPhoto(blob);
+    if (photoFor === "draft") {
+      setDraft((d) =>
+        d
+          ? {
+              ...d,
+              image_path: path,
+              color: d.color || suggestion?.color || "",
+              name: d.name || suggestion?.name || "",
+            }
+          : d,
+      );
+      setStatus("Photo attached 📸 — remember to Save");
+      return;
     }
+    const m = photoFor;
+    await setImageFn({ data: { id: m.id, image_path: path, color: m.color ? null : (suggestion?.color ?? null) } });
+    // Tidy up the old photo; harmless if it fails.
+    if (m.image_path && !m.image_path.startsWith("/")) {
+      void supabase.storage.from("material-images").remove([m.image_path]);
+    }
+    await queryClient.invalidateQueries({ queryKey: ["materials"] });
+    setStatus(`New photo for ${m.name} 📸`);
   }
 
   async function save() {
@@ -287,16 +312,9 @@ function MaterialsPage() {
             <div className="md:col-span-2">
               <Field label="Photo">
                 <div className="flex items-center gap-2">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleImage(f);
-                      e.target.value = "";
-                    }}
-                    className="text-xs font-bold"
-                  />
+                  <PopButton type="button" variant="sky" className="px-3 py-1.5 text-xs" onClick={() => setPhotoFor("draft")}>
+                    📸 {draft.image_path ? "Retake photo" : "Take photo"}
+                  </PopButton>
                   {draft.image_path && <ChipLike>📸 attached</ChipLike>}
                 </div>
               </Field>
@@ -358,6 +376,7 @@ function MaterialsPage() {
               await queryClient.invalidateQueries({ queryKey: ["materials"] });
             }}
             onPush={() => pushToStash(m as MaterialRow)}
+            onPhoto={() => setPhotoFor(m as MaterialRow)}
           />
         ))}
         {shown.length === 0 && (
@@ -366,6 +385,14 @@ function MaterialsPage() {
           </PopCard>
         )}
       </div>
+
+      <PhotoCapture
+        open={photoFor !== null}
+        title={photoFor === "draft" ? draft?.name || "New material" : photoFor?.name ?? ""}
+        defaultKind={(photoFor === "draft" ? draft?.category : photoFor?.category) === "fabric" ? "fabric" : "item"}
+        onClose={() => setPhotoFor(null)}
+        onDone={handlePhoto}
+      />
     </main>
   );
 }
@@ -383,17 +410,27 @@ function MaterialCard({
   onEdit,
   onDelete,
   onPush,
+  onPhoto,
 }: {
   m: MaterialRow;
   onEdit: () => void;
   onDelete: () => void;
   onPush: () => void;
+  onPhoto: () => void;
 }) {
   const [imgUrl, setImgUrl] = useState<string | null>(null);
   const [showPayload, setShowPayload] = useState(false);
 
   useEffect(() => {
-    if (!m.image_path) return;
+    if (!m.image_path) {
+      setImgUrl(null);
+      return;
+    }
+    if (m.image_path.startsWith("/")) {
+      // Product photos saved with the app (public assets).
+      setImgUrl(m.image_path);
+      return;
+    }
     let active = true;
     supabase.storage.from("material-images").createSignedUrl(m.image_path, 3600).then(({ data }) => {
       if (active && data) setImgUrl(data.signedUrl);
@@ -407,13 +444,35 @@ function MaterialCard({
 
   return (
     <PopCard className="flex flex-col p-4">
-      <div className="mb-3 grid h-36 place-items-center overflow-hidden rounded-2xl border-[3px] border-foreground bg-secondary text-5xl">
+      <button
+        type="button"
+        onClick={onPhoto}
+        title="Tap to take a new photo"
+        className={`group relative mb-3 grid h-36 place-items-center overflow-hidden rounded-2xl border-[3px] border-foreground text-5xl ${
+          m.category === "fabric" || !imgUrl ? "bg-secondary" : "bg-white"
+        }`}
+      >
         {imgUrl ? (
-          <img src={imgUrl} alt={m.name} className="h-full w-full object-cover" />
+          <img
+            src={imgUrl}
+            alt={m.name}
+            className={`h-full w-full ${m.category === "fabric" ? "object-cover" : "object-contain"}`}
+          />
         ) : (
-          CATEGORY_EMOJI[m.category] ?? "📦"
+          <span className="grid place-items-center gap-1">
+            {CATEGORY_EMOJI[m.category] ?? "📦"}
+            <span className="text-xs font-extrabold">📸 Tap for photo</span>
+          </span>
         )}
-      </div>
+        {m.color && (
+          <span className="absolute bottom-1.5 left-1.5 rounded-full border-2 border-foreground bg-card px-2 py-0.5 text-[11px] font-extrabold">
+            {m.color}
+          </span>
+        )}
+        <span className="absolute right-1.5 top-1.5 rounded-full border-2 border-foreground bg-card px-1.5 text-sm opacity-80 group-hover:opacity-100">
+          📸
+        </span>
+      </button>
       <div className="flex items-start justify-between gap-2">
         <h3 className="font-display text-lg font-extrabold leading-tight">{m.name}</h3>
         <ChipLike>{CATEGORY_EMOJI[m.category] ?? "📦"} {m.category}</ChipLike>
