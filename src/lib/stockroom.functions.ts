@@ -81,12 +81,25 @@ export const pushToStockroom = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => pushInput.parse(input))
   .handler(async ({ data, context }) => {
-    const { data: row, error: readError } = await context.supabase
+       const { data: row, error: readError } = await context.supabase
       .from("materials")
-      .select("notes")
+      .select("notes, image_path")
       .eq("id", data.ledger_material_id)
       .single();
     if (readError) throw new Error(readError.message);
+
+    // A 30-minute photo link so Stock Pop can copy the picture.
+    let image_url: string | null = null;
+    if (row.image_path) {
+      if (row.image_path.startsWith("/")) {
+        image_url = `https://divine-fabric-ledger.lovable.app${row.image_path}`;
+      } else {
+        const { data: signed } = await context.supabase.storage
+          .from("material-images")
+          .createSignedUrl(row.image_path, 60 * 30);
+        image_url = signed?.signedUrl ?? null;
+      }
+    }
 
     let notes = row.notes ?? "";
     const sent: SentPart[] = [];
@@ -96,9 +109,10 @@ export const pushToStockroom = createServerFn({ method: "POST" })
       const partNo = index + 1;
       try {
         // Same key every time this part is sent, so Stock Pop never adds it twice.
-        const result = await callStockroom("POST", {
+               const result = await callStockroom("POST", {
           ...part,
           transfer_key: `${data.ledger_material_id}:${partNo}`,
+          image_url,
         });
         const stockId = Number(result["material_id"]);
         const stockName = String(result["name"] ?? "");
