@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { findLineMaterial, guessMaterialCategory, lineMaterialName } from "@/lib/line-material";
 
 const materialInput = z.object({
   id: z.string().uuid().nullable(),
@@ -109,4 +110,61 @@ export const setMaterialImage = createServerFn({ method: "POST" })
     const { error } = await context.supabase.from("materials").update(values).eq("id", data.id);
     if (error) throw new Error(error.message);
     return { ok: true };
+  });
+
+// Turn one invoice line into a material (name, supplier, date and cost filled in).
+// If that line already has a material, it is returned instead of making a second one.
+export const addMaterialFromLine = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => z.object({ item_id: z.string().uuid() }).parse(input))
+  .handler(async ({ data, context }) => {
+    const { supabase } = context;
+    const { data: item, error } = await supabase
+      .from("invoice_items")
+      .select("*")
+      .eq("id", data.item_id)
+      .single();
+    if (error || !item) throw new Error(error?.message ?? "Invoice line not found.");
+
+    const { data: inv, error: invErr } = await supabase
+      .from("invoices")
+      .select("id, vendor_name, vendor_gstin, invoice_date, itc_eligible")
+      .eq("id", item.invoice_id)
+      .single();
+    if (invErr || !inv) throw new Error(invErr?.message ?? "Invoice not found.");
+
+    const { data: existing } = await supabase
+      .from("materials")
+      .select("id, name, category, image_path, color")
+      .eq("invoice_id", inv.id);
+    const already = findLineMaterial(item.description, existing ?? []);
+    if (already) return { ...already, created: false };
+
+    const category = guessMaterialCategory(item.description) ?? "other";
+    // GST you claim back isn't a cost; without a GSTIN / claim, the full amount is.
+    const claimItc = inv.itc_eligible && !!inv.vendor_gstin;
+    const cost = Math.round(Number(claimItc ? item.taxable_amount : item.total) * 100) / 100;
+    const qty = Number(item.quantity) || 0;
+    const metres = /^(m|mtrs?|meters?|metres?)$/i.test((item.unit ?? "").trim());
+
+    const { data: created, error: insErr } = await supabase
+      .from("materials")
+      .insert({
+        name: lineMaterialName(item.description),
+        category,
+        supplier: inv.vendor_name,
+        invoice_id: inv.id,
+        purchase_date: inv.invoice_date,
+        quantity: qty,
+        unit: metres ? "m" : item.unit || "pcs",
+        length_m: metres ? qty : null,
+        cost_per_m: metres && qty > 0 ? Math.round((cost / qty) * 100) / 100 : null,
+        total_cost: cost,
+        for_stash: ["fabric", "elastic", "trim"].includes(category),
+        notes: `Added from invoice line: ${item.description}`,
+      })
+      .select("id, name, category, image_path, color")
+      .single();
+    if (insErr || !created) throw new Error(insErr?.message ?? "Could not add the material.");
+    return { ...created, created: true };
   });
