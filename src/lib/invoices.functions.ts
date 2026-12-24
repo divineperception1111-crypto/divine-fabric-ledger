@@ -100,7 +100,7 @@ export const getInvoice = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const { data: invoice, error } = await context.supabase
       .from("invoices")
-      .select("*, invoice_items(*)")
+      .select("*, invoice_items(*), materials(id, name, category, image_path, color)")
       .eq("id", data.id)
       .single();
     if (error) throw new Error(error.message);
