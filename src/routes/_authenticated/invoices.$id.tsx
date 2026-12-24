@@ -4,6 +4,9 @@ import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { deleteInvoice, getInvoice, setInvoiceItc } from "@/lib/invoices.functions";
+import { addMaterialFromLine, setMaterialImage } from "@/lib/materials.functions";
+import { findLineMaterial, guessMaterialCategory } from "@/lib/line-material";
+import { PhotoCapture, type PhotoResult } from "@/components/PhotoCapture";
 import { Chip, Field, PageTitle, PopButton, PopCard } from "@/components/pop";
 import { dateLabel, DOC_TYPE_LABEL, inr } from "@/lib/format";
 
@@ -26,10 +29,16 @@ function InvoiceDetail() {
   const getFn = useServerFn(getInvoice);
   const itcFn = useServerFn(setInvoiceItc);
   const deleteFn = useServerFn(deleteInvoice);
+  const addMaterialFn = useServerFn(addMaterialFromLine);
+  const setImageFn = useServerFn(setMaterialImage);
   const queryClient = useQueryClient();
   const router = useRouter();
   const [docUrl, setDocUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [busyLine, setBusyLine] = useState<string | null>(null);
+  // The material the camera pop-up is open for.
+  const [photoFor, setPhotoFor] = useState<LineMaterial | null>(null);
 
   const { data: invoice } = useQuery({
     queryKey: ["invoice", id],
@@ -59,6 +68,7 @@ function InvoiceDetail() {
   }
 
   const items = invoice.invoice_items ?? [];
+  const lineMaterials: LineMaterial[] = invoice.materials ?? [];
   const isImage = (invoice.file_path ?? "").match(/\.(png|jpe?g|webp)$/i);
 
   async function toggleItc() {
@@ -66,6 +76,47 @@ function InvoiceDetail() {
     await queryClient.invalidateQueries({ queryKey: ["invoice", id] });
     await queryClient.invalidateQueries({ queryKey: ["gst"] });
     router.invalidate();
+  }
+
+  async function refreshMaterials() {
+    await queryClient.invalidateQueries({ queryKey: ["invoice", id] });
+    await queryClient.invalidateQueries({ queryKey: ["materials"] });
+    await queryClient.invalidateQueries({ queryKey: ["invoices"] });
+  }
+
+  // One tap: make the material from this line (if needed), then open the camera.
+  async function addFromLine(itemId: string) {
+    setError(null);
+    setStatus(null);
+    setBusyLine(itemId);
+    try {
+      const m = await addMaterialFn({ data: { item_id: itemId } });
+      await refreshMaterials();
+      setStatus(m.created ? `Added ${m.name} to Raw materials 🎀` : null);
+      setPhotoFor(m);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not add the material.");
+    } finally {
+      setBusyLine(null);
+    }
+  }
+
+  async function handlePhoto({ blob, suggestion }: PhotoResult) {
+    const m = photoFor;
+    if (!m) return;
+    setError(null);
+    const path = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+    const { error: upErr } = await supabase.storage
+      .from("material-images")
+      .upload(path, blob, { contentType: blob.type || "image/jpeg" });
+    if (upErr) throw new Error(upErr.message);
+    await setImageFn({ data: { id: m.id, image_path: path, color: m.color ? null : (suggestion?.color ?? null) } });
+    // Tidy up the old photo; harmless if it fails.
+    if (m.image_path && !m.image_path.startsWith("/")) {
+      void supabase.storage.from("material-images").remove([m.image_path]);
+    }
+    await refreshMaterials();
+    setStatus(`New photo for ${m.name} 📸`);
   }
 
   async function remove() {
@@ -99,6 +150,9 @@ function InvoiceDetail() {
           </div>
         }
       />
+      {status && (
+        <p className="mb-4 rounded-xl border-[3px] border-foreground bg-mint px-4 py-2 font-bold">{status}</p>
+      )}
       {error && (
         <p className="mb-4 rounded-xl border-[3px] border-foreground bg-destructive px-4 py-2 font-bold text-destructive-foreground">
           {error}
@@ -117,6 +171,7 @@ function InvoiceDetail() {
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="text-xs uppercase tracking-wide text-muted-foreground">
+                  <th className="pb-2 pr-3">Photo</th>
                   <th className="pb-2 pr-3">Item</th>
                   <th className="pb-2 pr-3">HSN</th>
                   <th className="pb-2 pr-3">Qty</th>
@@ -126,8 +181,28 @@ function InvoiceDetail() {
                 </tr>
               </thead>
               <tbody>
-                {items.map((it) => (
+                {items.map((it) => {
+                  const mat = findLineMaterial(it.description, lineMaterials);
+                  const isMaterial = guessMaterialCategory(it.description) !== null;
+                  return (
                   <tr key={it.id} className="border-t-2 border-dashed border-foreground/25">
+                    <td className="py-2 pr-3">
+                      {mat ? (
+                        <LineThumb m={mat} onClick={() => setPhotoFor(mat)} />
+                      ) : isMaterial ? (
+                        <button
+                          type="button"
+                          disabled={busyLine !== null}
+                          onClick={() => addFromLine(it.id)}
+                          title="Add this line to Raw materials and take its photo"
+                          className="whitespace-nowrap rounded-xl border-[3px] border-foreground bg-secondary px-2 py-1 font-display text-xs font-bold shadow-pop-sm press disabled:opacity-60"
+                        >
+                          {busyLine === it.id ? "Adding…" : "📸 Add"}
+                        </button>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </td>
                     <td className="py-2 pr-3 font-semibold">{it.description}</td>
                     <td className="py-2 pr-3 font-mono text-xs">{it.hsn ?? "—"}</td>
                     <td className="py-2 pr-3 whitespace-nowrap">
@@ -139,10 +214,11 @@ function InvoiceDetail() {
                     </td>
                     <td className="py-2 text-right font-extrabold whitespace-nowrap">{inr(it.total)}</td>
                   </tr>
-                ))}
+                  );
+                })}
                 {items.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-4 text-center font-semibold text-muted-foreground">
+                    <td colSpan={7} className="py-4 text-center font-semibold text-muted-foreground">
                       No line items recorded.
                     </td>
                   </tr>
@@ -228,9 +304,87 @@ function InvoiceDetail() {
               another state. Toggle "In GST reports" off for anything personal so it never lands in
               your monthly filing.
             </p>
+            <p className="mt-2 text-sm font-semibold">
+              📸 Add turns a line into a raw material with the name, supplier, date and cost filled
+              in, then opens the camera. Tap a thumbnail to retake its photo.
+            </p>
           </PopCard>
         </div>
       </div>
+
+      <PhotoCapture
+        open={photoFor !== null}
+        title={photoFor?.name ?? ""}
+        defaultKind={photoFor?.category === "fabric" ? "fabric" : "item"}
+        onClose={() => setPhotoFor(null)}
+        onDone={handlePhoto}
+      />
     </main>
+  );
+}
+
+type LineMaterial = {
+  id: string;
+  name: string;
+  category: string;
+  image_path: string | null;
+  color: string | null;
+};
+
+const CATEGORY_EMOJI: Record<string, string> = {
+  fabric: "🧵",
+  elastic: "🎀",
+  dye: "🎨",
+  trim: "✂️",
+  equipment: "🧰",
+  other: "📦",
+};
+
+// Small photo box for a line that already has a material: tap to (re)take its photo.
+function LineThumb({ m, onClick }: { m: LineMaterial; onClick: () => void }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!m.image_path) {
+      setUrl(null);
+      return;
+    }
+    if (m.image_path.startsWith("/")) {
+      setUrl(m.image_path);
+      return;
+    }
+    let active = true;
+    supabase.storage
+      .from("material-images")
+      .createSignedUrl(m.image_path, 3600)
+      .then(({ data }) => {
+        if (active && data) setUrl(data.signedUrl);
+      });
+    return () => {
+      active = false;
+    };
+  }, [m.image_path]);
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={url ? "Tap to retake the photo" : "Tap to take a photo"}
+      className={`relative grid h-12 w-12 place-items-center overflow-hidden rounded-xl border-[3px] border-foreground text-xl ${
+        m.category === "fabric" || !url ? "bg-secondary" : "bg-white"
+      }`}
+    >
+      {url ? (
+        <img
+          src={url}
+          alt={m.name}
+          className={`h-full w-full ${m.category === "fabric" ? "object-cover" : "object-contain"}`}
+        />
+      ) : (
+        <span>{CATEGORY_EMOJI[m.category] ?? "📦"}</span>
+      )}
+      <span className="absolute -bottom-0.5 -right-0.5 rounded-full border-2 border-foreground bg-card px-0.5 text-[10px]">
+        📸
+      </span>
+    </button>
   );
 }
