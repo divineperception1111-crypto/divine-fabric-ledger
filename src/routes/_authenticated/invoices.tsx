@@ -7,7 +7,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { getInvoice, listInvoices, saveInvoice } from "@/lib/invoices.functions";
 import { parseInvoiceFile } from "@/lib/parse-invoice.functions";
 import { findDuplicateInvoice } from "@/lib/invoice-identity";
-import { Field, PageTitle, PopButton, PopCard, PopInput, PopSelect, PopTextarea } from "@/components/pop";
+import { Field, FormSection, PageTitle, PopButton, PopCard, PopInput, PopSelect } from "@/components/pop";
+import { headerTotal, lineTax, recalcLine, resplitLine, sumLines, taxSplit } from "@/lib/invoice-math";
 import { dateLabel, inr } from "@/lib/format";
 import { PURCHASE_CATEGORIES, categoryInfo, purchaseCategories } from "@/lib/invoice-category";
 
@@ -97,7 +98,19 @@ const blankInvoice = (): InvoiceDraft => ({
 });
 
 const n = (s: string) => (s.trim() === "" ? 0 : Number(s) || 0);
-const nn = (s: string) => (s.trim() === "" ? null : Number(s) || null);
+
+const DOC_TYPES: Record<string, string> = {
+  tax_invoice: "Tax invoice",
+  bill_of_supply: "Bill of supply",
+  proforma: "Proforma",
+  receipt: "Receipt",
+  order_summary: "Order summary",
+};
+
+// Line columns in order; "tax" is shown, not typed.
+const LINE_COLS = ["description", "hsn", "quantity", "unit", "rate", "gst_rate", "taxable_amount", "tax", "total"] as const;
+type LineKey = Exclude<(typeof LINE_COLS)[number], "tax">;
+const HEADER_PARTS = ["taxable_amount", "cgst", "sgst", "igst", "other_charges"];
 
 function InvoicesPage() {
   const matches = useMatches();
@@ -130,6 +143,12 @@ function InvoicesPage() {
   const [monthFilter, setMonthFilter] = useState("all");
     const [categoryFilter, setCategoryFilter] = useState("all");
   const [saving, setSaving] = useState(false);
+  const [showMore, setShowMore] = useState(false);
+
+  const vendors = useMemo(
+    () => [...new Set((invoices ?? []).map((i) => (i.vendor_name ?? "").trim()).filter(Boolean))].sort(),
+    [invoices],
+  );
 
   const months = useMemo(() => {
     const set = new Set((invoices ?? []).map((i) => i.invoice_date.slice(0, 7)));
@@ -378,9 +397,62 @@ function InvoicesPage() {
     }
   }
 
+  const split = taxSplit(draft?.vendor_gstin ?? "", draft?.place_of_supply ?? "");
+
   function set(path: string, value: string) {
-    setDraft((d) => (d ? { ...d, [path]: value } : d));
+    setDraft((d) => {
+      if (!d) return d;
+      let next: InvoiceDraft = { ...d, [path]: value };
+      if (path === "vendor_gstin" || path === "place_of_supply") {
+        // Moving between same-state and other-state moves the GST between CGST+SGST and IGST.
+        const s = taxSplit(next.vendor_gstin, next.place_of_supply).split;
+        const items = next.items.map((it) => resplitLine(it, s));
+        next = { ...next, items, ...(items.length ? sumLines(items, next.other_charges) : {}) };
+      } else if (path === "other_charges" && next.items.length) {
+        next = { ...next, ...sumLines(next.items, next.other_charges) };
+      } else if (HEADER_PARTS.includes(path)) {
+        next = { ...next, total: headerTotal(next) };
+      }
+      return next;
+    });
   }
+
+  function setItem(idx: number, key: LineKey, value: string) {
+    setDraft((d) => {
+      if (!d) return d;
+      const s = taxSplit(d.vendor_gstin, d.place_of_supply).split;
+      const items = [...d.items];
+      items[idx] = recalcLine({ ...items[idx], [key]: value } as ItemDraft, key, s);
+      return { ...d, items, ...sumLines(items, d.other_charges) };
+    });
+  }
+
+  function removeItem(idx: number) {
+    setDraft((d) => {
+      if (!d) return d;
+      const items = d.items.filter((_, i) => i !== idx);
+      return { ...d, items, ...(items.length ? sumLines(items, d.other_charges) : {}) };
+    });
+  }
+
+  function applyLineTotals() {
+    setDraft((d) => (d ? { ...d, ...sumLines(d.items, d.other_charges) } : d));
+  }
+
+  // Warn when the header and its parts (or the lines) don't add up.
+  const mismatch = (() => {
+    if (!draft) return null;
+    const total = Number(draft.total) || 0;
+    const parts = Number(headerTotal(draft));
+    if (Math.abs(parts - total) > 1)
+      return `Taxable + GST + delivery = ₹${parts.toLocaleString("en-IN")}, but the grand total says ₹${total.toLocaleString("en-IN")}.`;
+    if (draft.items.length) {
+      const lines = Number(sumLines(draft.items, draft.other_charges).total);
+      if (Math.abs(lines - total) > 1)
+        return `The lines add up to ₹${lines.toLocaleString("en-IN")}, but the grand total says ₹${total.toLocaleString("en-IN")}.`;
+    }
+    return null;
+  })();
 
   // The detail page is a child route; when it matches, render only it.
   const isDetail = matches.some((m) => m.routeId === "/_authenticated/invoices/$id");
@@ -438,154 +510,227 @@ function InvoicesPage() {
           <h2 className="mb-4 font-display text-xl font-extrabold">
             {draft.id ? "Edit invoice" : "New invoice"}
           </h2>
-          <div className="grid gap-3 md:grid-cols-3">
-            <Field label="Vendor / seller">
-              <PopInput value={draft.vendor_name} onChange={(e) => set("vendor_name", e.target.value)} />
-            </Field>
-            <Field label="Vendor GSTIN">
-              <PopInput value={draft.vendor_gstin} onChange={(e) => set("vendor_gstin", e.target.value)} />
-            </Field>
+
+          <div className="grid gap-3 md:grid-cols-4">
+            <div className="md:col-span-2">
+              <Field label="Seller">
+                <PopInput
+                  list="invoice-vendors"
+                  placeholder="Who you bought from"
+                  value={draft.vendor_name}
+                  onChange={(e) => set("vendor_name", e.target.value)}
+                />
+                <datalist id="invoice-vendors">
+                  {vendors.map((v) => (
+                    <option key={v} value={v} />
+                  ))}
+                </datalist>
+              </Field>
+            </div>
             <Field label="Invoice number">
               <PopInput value={draft.invoice_number} onChange={(e) => set("invoice_number", e.target.value)} />
             </Field>
             <Field label="Date">
               <PopInput type="date" value={draft.invoice_date} onChange={(e) => set("invoice_date", e.target.value)} />
             </Field>
-            <Field label="Document type">
-              <PopSelect value={draft.doc_type} onChange={(e) => set("doc_type", e.target.value)}>
-                <option value="tax_invoice">Tax invoice</option>
-                <option value="bill_of_supply">Bill of supply</option>
-                <option value="proforma">Proforma</option>
-                <option value="receipt">Receipt</option>
-                <option value="order_summary">Order summary</option>
-              </PopSelect>
-            </Field>
-            <Field label="Order reference">
-              <PopInput value={draft.order_ref} onChange={(e) => set("order_ref", e.target.value)} />
-            </Field>
-            <Field label="Place of supply">
-              <PopInput value={draft.place_of_supply} onChange={(e) => set("place_of_supply", e.target.value)} />
-            </Field>
-            <Field label="Taxable amount ₹">
-              <PopInput type="number" value={draft.taxable_amount} onChange={(e) => set("taxable_amount", e.target.value)} />
-            </Field>
-            <Field label="CGST ₹">
-              <PopInput type="number" value={draft.cgst} onChange={(e) => set("cgst", e.target.value)} />
-            </Field>
-            <Field label="SGST ₹">
-              <PopInput type="number" value={draft.sgst} onChange={(e) => set("sgst", e.target.value)} />
-            </Field>
-            <Field label="IGST ₹">
-              <PopInput type="number" value={draft.igst} onChange={(e) => set("igst", e.target.value)} />
-            </Field>
-            <Field label="Other charges ₹ (delivery, round off)">
-              <PopInput type="number" value={draft.other_charges} onChange={(e) => set("other_charges", e.target.value)} />
-            </Field>
-            <Field label="Grand total ₹">
-              <PopInput type="number" value={draft.total} onChange={(e) => set("total", e.target.value)} />
-            </Field>
+            <div className="md:col-span-2">
+              <Field
+                label="Seller GSTIN"
+                hint={
+                  draft.vendor_gstin.trim() === ""
+                    ? "No GSTIN means no GST credit for this bill."
+                    : split.known
+                      ? split.split === "intra"
+                        ? "Same state as delivery → CGST + SGST"
+                        : "Other state → IGST"
+                      : "Check the GSTIN — its state isn't recognised."
+                }
+              >
+                <PopInput
+                  placeholder="optional"
+                  value={draft.vendor_gstin}
+                  onChange={(e) => set("vendor_gstin", e.target.value.toUpperCase())}
+                />
+              </Field>
+            </div>
+            <div className="flex items-start md:col-span-2 md:pt-5">
+              <button
+                type="button"
+                onClick={() => setShowMore((v) => !v)}
+                className="text-sm font-bold text-primary underline-offset-2 hover:underline"
+              >
+                {showMore ? "▾ Fewer details" : "▸ More details"}
+                <span className="ml-1 font-semibold text-muted-foreground">
+                  ({DOC_TYPES[draft.doc_type] ?? draft.doc_type} · {draft.place_of_supply || "no place of supply"}
+                  {draft.order_ref ? ` · ${draft.order_ref}` : ""})
+                </span>
+              </button>
+            </div>
+            {showMore && (
+              <>
+                <Field label="Document type">
+                  <PopSelect value={draft.doc_type} onChange={(e) => set("doc_type", e.target.value)}>
+                    {Object.entries(DOC_TYPES).map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </PopSelect>
+                </Field>
+                <Field label="Order reference">
+                  <PopInput value={draft.order_ref} onChange={(e) => set("order_ref", e.target.value)} />
+                </Field>
+                <div className="md:col-span-2">
+                  <Field label="Place of supply (delivery state)">
+                    <PopInput value={draft.place_of_supply} onChange={(e) => set("place_of_supply", e.target.value)} />
+                  </Field>
+                </div>
+              </>
+            )}
           </div>
 
-          <div className="mt-4 grid gap-3">
-            <div className="grid gap-3 md:grid-cols-3">
-              <Field label="Notes">
-                <PopTextarea rows={2} value={draft.notes} onChange={(e) => set("notes", e.target.value)} />
-              </Field>
-              <div className="flex items-end">
-                <label className="flex items-center gap-2 rounded-xl border-[3px] border-foreground bg-lav px-3 py-2 font-display text-sm font-bold shadow-pop-sm">
-                  <input
-                    type="checkbox"
-                    checked={draft.itc_eligible}
-                    onChange={(e) => setDraft((d) => (d ? { ...d, itc_eligible: e.target.checked } : d))}
-                    className="size-4"
-                  />
-                  Count in GST reports
-                </label>
-              </div>
-            </div>
-
-            <div>
-              <div className="mb-2 flex items-center justify-between">
-                <h3 className="font-display text-lg font-extrabold">Line items</h3>
-                <PopButton variant="lav" onClick={() => setDraft((d) => (d ? { ...d, items: [...d.items, { ...emptyItem }] } : d))}>
-                  ＋ Add item
-                </PopButton>
-              </div>
-              {draft.items.length > 0 && (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="uppercase tracking-wide text-muted-foreground">
-                        <th className="pb-1 pr-2">Description</th>
-                        <th className="pb-1 pr-2">HSN</th>
-                        <th className="pb-1 pr-2">Qty</th>
-                        <th className="pb-1 pr-2">Unit</th>
-                        <th className="pb-1 pr-2">Rate</th>
-                        <th className="pb-1 pr-2">Taxable</th>
-                        <th className="pb-1 pr-2">GST %</th>
-                        <th className="pb-1 pr-2">CGST</th>
-                        <th className="pb-1 pr-2">SGST</th>
-                        <th className="pb-1 pr-2">IGST</th>
-                        <th className="pb-1 pr-2">Total</th>
-                        <th className="pb-1" />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {draft.items.map((it, idx) => (
-                        <tr key={idx}>
-                          {(
-                            [
-                              "description",
-                              "hsn",
-                              "quantity",
-                              "unit",
-                              "rate",
-                              "taxable_amount",
-                              "gst_rate",
-                              "cgst",
-                              "sgst",
-                              "igst",
-                              "total",
-                            ] as const
-                          ).map((k) => (
+          <FormSection title="What you bought" className="mt-5">
+            {draft.items.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[820px] text-left text-xs">
+                  <thead>
+                    <tr className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                      <th className="pb-1 pr-2">Description</th>
+                      <th className="w-24 pb-1 pr-2">HSN</th>
+                      <th className="w-20 pb-1 pr-2">Qty</th>
+                      <th className="w-20 pb-1 pr-2">Unit</th>
+                      <th className="w-24 pb-1 pr-2">Rate ₹ (pre-GST)</th>
+                      <th className="w-16 pb-1 pr-2">GST %</th>
+                      <th className="w-24 pb-1 pr-2">Taxable ₹</th>
+                      <th className="w-20 pb-1 pr-2">GST ₹</th>
+                      <th className="w-24 pb-1 pr-2">Total ₹</th>
+                      <th className="w-8 pb-1" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {draft.items.map((it, idx) => (
+                      <tr key={idx} className="align-top">
+                        {LINE_COLS.map((k) =>
+                          k === "tax" ? (
+                            <td key={k} className="py-1 pr-2">
+                              <div
+                                className="rounded-md bg-muted/60 px-2 py-1.5 font-bold"
+                                title={`CGST ${it.cgst || 0} · SGST ${it.sgst || 0} · IGST ${it.igst || 0}`}
+                              >
+                                {lineTax(it).toLocaleString("en-IN")}
+                                <span className="block text-[10px] font-semibold text-muted-foreground">
+                                  {Number(it.igst) > 0 ? "IGST" : lineTax(it) > 0 ? "C+SGST" : ""}
+                                </span>
+                              </div>
+                            </td>
+                          ) : (
                             <td key={k} className="py-1 pr-2">
                               <PopInput
                                 type={k === "description" || k === "unit" || k === "hsn" ? "text" : "number"}
+                                inputMode={k === "description" || k === "unit" || k === "hsn" ? undefined : "decimal"}
                                 value={it[k]}
-                                onChange={(e) =>
-                                  setDraft((d) => {
-                                    if (!d) return d;
-                                    const items = [...d.items];
-                                    items[idx] = { ...items[idx], [k]: e.target.value } as ItemDraft;
-                                    return { ...d, items };
-                                  })
-                                }
-                                className="min-w-16 px-2 py-1 text-xs"
+                                onChange={(e) => setItem(idx, k, e.target.value)}
+                                className="px-2 py-1.5 text-xs"
                               />
                             </td>
-                          ))}
-                          <td className="py-1">
-                            <button
-                              onClick={() =>
-                                setDraft((d) =>
-                                  d ? { ...d, items: d.items.filter((_, i) => i !== idx) } : d,
-                                )
-                              }
-                              className="rounded-lg border-2 border-foreground bg-destructive px-2 py-1 font-bold text-destructive-foreground"
-                            >
-                              ✕
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
+                          ),
+                        )}
+                        <td className="py-1">
+                          <button
+                            type="button"
+                            aria-label="Remove line"
+                            onClick={() => removeItem(idx)}
+                            className="rounded-md px-2 py-1.5 font-bold text-destructive hover:bg-destructive/10"
+                          >
+                            ✕
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="mt-1 text-[11px] font-semibold text-muted-foreground">
+                  Type qty and rate, or just the total you paid — the rest is worked out. GST is split as{" "}
+                  {split.split === "intra" ? "CGST + SGST" : "IGST"} from the seller GSTIN.
+                </p>
+              </div>
+            )}
+            <PopButton
+              type="button"
+              variant="lav"
+              className="mt-2 px-3 py-1.5 text-xs"
+              onClick={() => setDraft((d) => (d ? { ...d, items: [...d.items, { ...emptyItem }] } : d))}
+            >
+              ＋ Add line
+            </PopButton>
+          </FormSection>
 
-          <div className="mt-4 flex gap-2">
+          <FormSection title="Totals" className="mt-5">
+            {draft.items.length > 0 && (
+              <p className="mb-2 text-[11px] font-semibold text-muted-foreground">
+                Filled from the lines above. Change a line, or type here to match the bill exactly.
+              </p>
+            )}
+            <div className="grid gap-3 sm:grid-cols-3 md:grid-cols-6">
+              <Field label="Taxable ₹">
+                <PopInput type="number" inputMode="decimal" value={draft.taxable_amount} onChange={(e) => set("taxable_amount", e.target.value)} />
+              </Field>
+              {(split.split === "intra" || Number(draft.cgst) > 0 || Number(draft.sgst) > 0) && (
+                <>
+                  <Field label="CGST ₹">
+                    <PopInput type="number" inputMode="decimal" value={draft.cgst} onChange={(e) => set("cgst", e.target.value)} />
+                  </Field>
+                  <Field label="SGST ₹">
+                    <PopInput type="number" inputMode="decimal" value={draft.sgst} onChange={(e) => set("sgst", e.target.value)} />
+                  </Field>
+                </>
+              )}
+              {(split.split === "inter" || Number(draft.igst) > 0) && (
+                <Field label="IGST ₹">
+                  <PopInput type="number" inputMode="decimal" value={draft.igst} onChange={(e) => set("igst", e.target.value)} />
+                </Field>
+              )}
+              <Field label="Delivery / round off ₹">
+                <PopInput type="number" inputMode="decimal" value={draft.other_charges} onChange={(e) => set("other_charges", e.target.value)} />
+              </Field>
+              <Field label="Grand total ₹">
+                <PopInput
+                  type="number"
+                  inputMode="decimal"
+                  value={draft.total}
+                  onChange={(e) => set("total", e.target.value)}
+                  className="font-extrabold"
+                />
+              </Field>
+            </div>
+            {mismatch && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-sun/60 px-3 py-2 text-xs font-bold">
+                ⚠️ {mismatch}
+                {draft.items.length > 0 && (
+                  <button type="button" onClick={applyLineTotals} className="text-primary underline">
+                    Use the line totals
+                  </button>
+                )}
+              </div>
+            )}
+          </FormSection>
+
+          <FormSection title="Notes" className="mt-5">
+            <div className="grid gap-3 md:grid-cols-[1fr_auto] md:items-center">
+              <PopInput placeholder="Notes (optional)" value={draft.notes} onChange={(e) => set("notes", e.target.value)} />
+              <label className="inline-flex items-center gap-2 text-sm font-bold">
+                <input
+                  type="checkbox"
+                  checked={draft.itc_eligible}
+                  onChange={(e) => setDraft((d) => (d ? { ...d, itc_eligible: e.target.checked } : d))}
+                  className="size-4 accent-[var(--color-primary)]"
+                />
+                Count in GST reports
+              </label>
+            </div>
+          </FormSection>
+
+          <div className="mt-5 flex gap-2">
             <PopButton onClick={save} disabled={saving || draft.vendor_name.trim() === "" || draft.invoice_number.trim() === ""}>
               {saving ? "Saving…" : "Save to ledger"}
             </PopButton>
