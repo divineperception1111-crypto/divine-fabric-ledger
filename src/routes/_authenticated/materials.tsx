@@ -88,6 +88,8 @@ function MaterialsPage() {
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("all");
+  // Two tabs: the material cards (opens first) and the stash send list.
+  const [tab, setTab] = useState<"materials" | "stash">("materials");
   // Camera pop-up: either for a card in the list, or for the open edit form.
   const [photoFor, setPhotoFor] = useState<MaterialRow | "draft" | null>(null);
 
@@ -189,11 +191,16 @@ function MaterialsPage() {
   function pushToStash(m: MaterialRow) {
     setError(null);
     setStatus(null);
-    document.getElementById(`queue-${m.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTab("stash");
+    // Wait for the stash tab to show, then jump to this item.
+    setTimeout(() => {
+      document.getElementById(`queue-${m.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 50);
   }
 
   
-  const edit = (m: MaterialRow) =>
+  const edit = (m: MaterialRow) => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
     setDraft({
       id: m.id,
       name: m.name,
@@ -212,6 +219,7 @@ function MaterialsPage() {
       image_path: m.image_path ?? "",
       invoice_id: m.invoice_id,
     });
+  };
 
   return (
     <main className="mx-auto max-w-6xl p-4 md:p-8">
@@ -232,7 +240,14 @@ function MaterialsPage() {
                 </option>
               ))}
             </PopSelect>
-            <PopButton variant="primary" onClick={() => setDraft(blankDraft())}>
+            <PopButton
+              variant="primary"
+              onClick={() => {
+                setTab("materials");
+                setDraft(blankDraft());
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+            >
               ＋ Add material
             </PopButton>
           </div>
@@ -250,9 +265,32 @@ function MaterialsPage() {
         </p>
       )}
 
-       <StockroomQueue materials={(materials ?? []) as MaterialRow[]} onDone={(message) => setStatus(message)} />
+      <div className="mb-5 flex gap-2">
+        <button
+          type="button"
+          onClick={() => setTab("materials")}
+          className={`rounded-xl border-[3px] border-foreground px-4 py-2 font-display text-sm font-extrabold shadow-pop-sm press ${
+            tab === "materials" ? "bg-primary text-primary-foreground" : "bg-card"
+          }`}
+        >
+          🧵 Materials ({(materials ?? []).length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("stash")}
+          className={`rounded-xl border-[3px] border-foreground px-4 py-2 font-display text-sm font-extrabold shadow-pop-sm press ${
+            tab === "stash" ? "bg-primary text-primary-foreground" : "bg-card"
+          }`}
+        >
+          ⬆️ Send to stash ({stashPending})
+        </button>
+      </div>
 
-      {draft && (
+      {tab === "stash" && (
+        <StockroomQueue materials={(materials ?? []) as MaterialRow[]} onDone={(message) => setStatus(message)} />
+      )}
+
+      {tab === "materials" && draft && (
         <PopCard className="mb-6 p-5">
 
           <h2 className="mb-4 font-display text-xl font-extrabold">
@@ -365,6 +403,7 @@ function MaterialsPage() {
         </PopCard>
       )}
 
+      {tab === "materials" && (
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {shown.map((m) => (
           <MaterialCard
@@ -385,6 +424,7 @@ function MaterialsPage() {
           </PopCard>
         )}
       </div>
+      )}
 
       <PhotoCapture
         open={photoFor !== null}
