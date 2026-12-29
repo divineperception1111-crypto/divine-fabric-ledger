@@ -3,12 +3,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import { deleteMaterial, listMaterials, saveMaterial, setMaterialImage } from "@/lib/materials.functions";
+import { deleteMaterial, listMaterials, repairMaterials, saveMaterial, setMaterialImage } from "@/lib/materials.functions";
+import { needsRepair } from "@/lib/material-math";
 import { PhotoCapture, type PhotoResult } from "@/components/PhotoCapture";
 import { StockroomQueue } from "@/components/StockroomQueue";
 import { buildStashPayload } from "@/lib/stash";
 import type { MaterialRow } from "@/lib/stash-types";
-import { Field, PageTitle, PopButton, PopCard, PopInput, PopSelect, PopTextarea } from "@/components/pop";
+import { Field, FormSection, PageTitle, PopButton, PopCard, PopInput, PopSelect } from "@/components/pop";
 import { dateLabel, inr } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/materials")({
@@ -52,6 +53,8 @@ type Draft = {
   for_stash: boolean;
   image_path: string;
   invoice_id: string | null;
+  // Which cost box you typed in last; the other one is worked out from it.
+  costLead: "rate" | "total";
 };
 
 const blankDraft = (): Draft => ({
@@ -71,15 +74,22 @@ const blankDraft = (): Draft => ({
   for_stash: true,
   image_path: "",
   invoice_id: null,
+  costLead: "rate",
 });
 
 const num = (s: string) => (s.trim() === "" ? null : Number(s) || null);
+const r2 = (x: number) => Math.round(x * 100) / 100;
+const unitWord = (u: string) => (u === "m" ? "metre" : u === "kg" ? "kg" : "piece");
+// Default unit for each type when you start a new material.
+const DEFAULT_UNIT: Record<string, string> = { fabric: "m", elastic: "m", trim: "m", dye: "kg", equipment: "pcs", other: "pcs" };
 
 function MaterialsPage() {
   const listFn = useServerFn(listMaterials);
   const saveFn = useServerFn(saveMaterial);
   const deleteFn = useServerFn(deleteMaterial);
   const setImageFn = useServerFn(setMaterialImage);
+  const repairFn = useServerFn(repairMaterials);
+  const [fixing, setFixing] = useState(false);
 
   const queryClient = useQueryClient();
 
@@ -93,30 +103,92 @@ function MaterialsPage() {
   // Camera pop-up: either for a card in the list, or for the open edit form.
   const [photoFor, setPhotoFor] = useState<MaterialRow | "draft" | null>(null);
 
-  // Live converter preview — mirrors the database trigger.
+  // Stash units preview — mirrors the database trigger. In metres, quantity is the length.
   const preview = useMemo(() => {
-    if (!draft) return null;
-    const lengthM = num(draft.length_m);
+    if (!draft || draft.unit !== "m") return null;
+    const lengthM = num(draft.quantity);
+    if (!lengthM) return null;
     const widthCm = num(draft.width_cm);
-    let total = num(draft.total_cost);
-    const perM = num(draft.cost_per_m);
-    if (total == null && perM != null && lengthM) total = Math.round(perM * lengthM * 100) / 100;
-    const lengthCm = lengthM ? Math.round(lengthM * 100 * 1000) / 1000 : null;
-    const area = lengthCm != null && widthCm != null ? Math.round(lengthCm * widthCm * 100) / 100 : null;
+    const total = num(draft.total_cost);
+    const lengthCm = Math.round(lengthM * 100 * 1000) / 1000;
+    const area = widthCm != null ? Math.round(lengthCm * widthCm * 100) / 100 : null;
     return {
-      total,
       lengthCm,
       area,
-      perCm: total != null && lengthCm ? Math.round((total / lengthCm) * 10000) / 10000 : null,
+      perCm: total != null ? Math.round((total / lengthCm) * 10000) / 10000 : null,
       perCm2: total != null && area ? Math.round((total / area) * 1000000) / 1000000 : null,
     };
   }, [draft]);
+
+  const showWidth = !!draft && draft.unit === "m" && ["fabric", "elastic", "trim"].includes(draft.category);
+
+  const suppliers = useMemo(
+    () => [...new Set((materials ?? []).map((m) => (m.supplier ?? "").trim()).filter(Boolean))].sort(),
+    [materials],
+  );
+
+  // Offer the width of the same fabric bought before, or the last one from this supplier.
+  const widthHint = useMemo(() => {
+    if (!draft || !showWidth || draft.width_cm.trim() !== "") return null;
+    const same = (a: string | null | undefined, b: string) => (a ?? "").trim().toLowerCase() === b.trim().toLowerCase();
+    const list = (materials ?? []).filter((m) => m.id !== draft.id && Number(m.width_cm) > 0 && m.category === draft.category);
+    const hit =
+      (draft.name.trim() && list.find((m) => same(m.name, draft.name))) ||
+      (draft.supplier.trim() && list.find((m) => same(m.supplier, draft.supplier))) ||
+      null;
+    return hit ? { width: String(Number(hit.width_cm)), from: hit.name } : null;
+  }, [draft, materials, showWidth]);
+
+  const needFix = (materials ?? []).filter((m) => needsRepair(m));
+
+  async function fixAll() {
+    setFixing(true);
+    setError(null);
+    try {
+      const { fixed } = await repairFn();
+      await queryClient.invalidateQueries({ queryKey: ["materials"] });
+      setStatus(`Filled in ${fixed} material${fixed === 1 ? "" : "s"} ✅`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not fix them.");
+    } finally {
+      setFixing(false);
+    }
+  }
 
   const shown = (materials ?? []).filter((m) => filter === "all" || m.category === filter);
   const stashPending = (materials ?? []).filter((m) => m.for_stash && m.stash_status !== "pushed").length;
 
   function set<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((d) => (d ? { ...d, [key]: value } : d));
+  }
+
+  // Quantity, cost per unit and total stay in step: the box you typed in last leads.
+  function setAmount(key: "quantity" | "cost_per_m" | "total_cost", value: string) {
+    setDraft((d) => {
+      if (!d) return d;
+      const lead: Draft["costLead"] = key === "cost_per_m" ? "rate" : key === "total_cost" ? "total" : d.costLead;
+      const next: Draft = { ...d, [key]: value, costLead: lead };
+      const q = num(next.quantity);
+      const rate = num(next.cost_per_m);
+      const total = num(next.total_cost);
+      if (lead === "rate" && q && rate != null) next.total_cost = String(r2(q * rate));
+      if (lead === "total" && q && total != null) next.cost_per_m = String(r2(total / q));
+      return next;
+    });
+  }
+
+  function setCategory(c: string) {
+    setDraft((d) =>
+      d
+        ? {
+            ...d,
+            category: c,
+            for_stash: !["dye", "equipment"].includes(c),
+            // Only a new, still-empty entry follows the type's usual unit.
+            unit: !d.id && d.quantity.trim() === "" ? (DEFAULT_UNIT[c] ?? d.unit) : d.unit,
+          }
+        : d,
+    );
   }
 
   async function uploadPhoto(blob: Blob) {
@@ -171,10 +243,14 @@ function MaterialsPage() {
           color: draft.color || null,
           quantity: num(draft.quantity) ?? 0,
           unit: draft.unit,
-          width_cm: num(draft.width_cm),
-          length_m: num(draft.length_m),
-          cost_per_m: num(draft.cost_per_m),
-          total_cost: preview?.total ?? num(draft.total_cost) ?? 0,
+          width_cm: showWidth ? num(draft.width_cm) : null,
+          // In metres, the quantity is the length.
+          length_m: draft.unit === "m" ? num(draft.quantity) : num(draft.length_m),
+          // The stash reads cost_per_m as ₹ per metre, so other units keep only the total.
+          cost_per_m: draft.unit === "m" ? num(draft.cost_per_m) : null,
+          total_cost:
+            num(draft.total_cost) ??
+            (num(draft.cost_per_m) != null && num(draft.quantity) ? r2(num(draft.cost_per_m)! * num(draft.quantity)!) : 0),
           image_path: draft.image_path || null,
           notes: draft.notes || null,
           for_stash: draft.for_stash,
@@ -208,12 +284,18 @@ function MaterialsPage() {
       supplier: m.supplier ?? "",
       purchase_date: m.purchase_date ?? "",
       color: m.color ?? "",
-      quantity: String(m.quantity ?? ""),
+      quantity: Number(m.quantity) > 0 ? String(m.quantity) : m.length_m != null ? String(m.length_m) : "",
       unit: m.unit,
       width_cm: m.width_cm != null ? String(m.width_cm) : "",
       length_m: m.length_m != null ? String(m.length_m) : "",
-      cost_per_m: m.cost_per_m != null ? String(m.cost_per_m) : "",
+      cost_per_m:
+        m.cost_per_m != null
+          ? String(m.cost_per_m)
+          : m.total_cost && Number(m.quantity) > 0
+            ? String(r2(Number(m.total_cost) / Number(m.quantity)))
+            : "",
       total_cost: m.total_cost ? String(m.total_cost) : "",
+      costLead: m.cost_per_m != null || !m.total_cost ? "rate" : "total",
       notes: m.notes ?? "",
       for_stash: m.for_stash,
       image_path: m.image_path ?? "",
@@ -290,109 +372,167 @@ function MaterialsPage() {
         <StockroomQueue materials={(materials ?? []) as MaterialRow[]} onDone={(message) => setStatus(message)} />
       )}
 
+      {tab === "materials" && needFix.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border-[3px] border-foreground bg-sun/70 px-4 py-3 shadow-pop-sm">
+          <p className="text-sm font-bold">
+            ⚠️ {needFix.length} material{needFix.length === 1 ? " is" : "s are"} missing a length or total cost that can be
+            worked out from what you entered.
+          </p>
+          <PopButton variant="ghost" className="px-3 py-1.5 text-xs" disabled={fixing} onClick={fixAll}>
+            {fixing ? "Fixing…" : "Fix them"}
+          </PopButton>
+        </div>
+      )}
+
       {tab === "materials" && draft && (
         <PopCard className="mb-6 p-5">
-
           <h2 className="mb-4 font-display text-xl font-extrabold">
             {draft.id ? "Edit material" : "New material"}
           </h2>
-          <div className="grid gap-3 md:grid-cols-4">
-            <div className="md:col-span-2">
+
+          <div className="grid gap-3 md:grid-cols-6">
+            <div className="md:col-span-3">
               <Field label="Name">
-                <PopInput value={draft.name} onChange={(e) => set("name", e.target.value)} />
+                <PopInput
+                  autoFocus={!draft.id}
+                  placeholder="e.g. Pink Bandhani cotton"
+                  value={draft.name}
+                  onChange={(e) => set("name", e.target.value)}
+                />
               </Field>
             </div>
-            <Field label="Type">
-              <PopSelect                 value={draft.category}                 onChange={(e) => {                   const c = e.target.value;                   setDraft((d) => (d ? { ...d, category: c, for_stash: !["dye", "equipment"].includes(c) } : d));                 }}               >
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </PopSelect>
-            </Field>
-            <Field label="Colour">
-              <PopInput value={draft.color} onChange={(e) => set("color", e.target.value)} />
-            </Field>
-            <Field label="Supplier">
-              <PopInput value={draft.supplier} onChange={(e) => set("supplier", e.target.value)} />
-            </Field>
-            <Field label="Purchase date">
-              <PopInput type="date" value={draft.purchase_date} onChange={(e) => set("purchase_date", e.target.value)} />
-            </Field>
-            <Field label={`Quantity (${draft.unit})`}>
-              <PopInput type="number" value={draft.quantity} onChange={(e) => set("quantity", e.target.value)} />
-            </Field>
-            <Field label="Unit">
-              <PopSelect value={draft.unit} onChange={(e) => set("unit", e.target.value)}>
-                <option value="m">meters</option>
-                <option value="kg">kg</option>
-                <option value="pcs">pieces</option>
-              </PopSelect>
-            </Field>
-            <Field label="Length (m)">
-              <PopInput type="number" value={draft.length_m} onChange={(e) => set("length_m", e.target.value)} />
-            </Field>
-            <Field label="Width (cm) — for fabric area">
-              <PopInput type="number" value={draft.width_cm} onChange={(e) => set("width_cm", e.target.value)} />
-            </Field>
-            <Field label="Cost ₹/m">
-              <PopInput type="number" value={draft.cost_per_m} onChange={(e) => set("cost_per_m", e.target.value)} />
-            </Field>
-            <Field label="Total cost ₹">
-              <PopInput type="number" value={draft.total_cost} onChange={(e) => set("total_cost", e.target.value)} />
-            </Field>
-            <div className="md:col-span-2">
-              <Field label="Notes">
-                <PopTextarea rows={2} value={draft.notes} onChange={(e) => set("notes", e.target.value)} />
+            <div className="md:col-span-1">
+              <Field label="Type">
+                <PopSelect value={draft.category} onChange={(e) => setCategory(e.target.value)}>
+                  {CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {CATEGORY_EMOJI[c]} {c}
+                    </option>
+                  ))}
+                </PopSelect>
               </Field>
             </div>
             <div className="md:col-span-2">
-              <Field label="Photo">
-                <div className="flex items-center gap-2">
-                  <PopButton type="button" variant="sky" className="px-3 py-1.5 text-xs" onClick={() => setPhotoFor("draft")}>
-                    📸 {draft.image_path ? "Retake photo" : "Take photo"}
-                  </PopButton>
-                  {draft.image_path && <ChipLike>📸 attached</ChipLike>}
-                </div>
+              <Field label="Colour">
+                <PopInput placeholder="optional" value={draft.color} onChange={(e) => set("color", e.target.value)} />
+              </Field>
+            </div>
+            <div className="md:col-span-4">
+              <Field label="Supplier">
+                <PopInput
+                  list="material-suppliers"
+                  placeholder="Start typing — earlier suppliers appear"
+                  value={draft.supplier}
+                  onChange={(e) => set("supplier", e.target.value)}
+                />
+                <datalist id="material-suppliers">
+                  {suppliers.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              </Field>
+            </div>
+            <div className="md:col-span-2">
+              <Field label="Purchase date">
+                <PopInput type="date" value={draft.purchase_date} onChange={(e) => set("purchase_date", e.target.value)} />
               </Field>
             </div>
           </div>
 
-          {preview && (
-            <div className="mt-4 rounded-2xl border-[3px] border-foreground bg-secondary p-4">
-              <h3 className="font-display text-base font-extrabold">Converter → stash units</h3>
-              <div className="mt-2 grid gap-x-6 gap-y-1 text-sm font-bold sm:grid-cols-2 lg:grid-cols-4">
-                <p>
-                  Length: <span className="text-primary">{preview.lengthCm ? `${preview.lengthCm} cm` : "—"}</span>
-                </p>
-                <p>
-                  Total: <span className="text-primary">{preview.total != null ? inr(preview.total) : "—"}</span>
-                </p>
-                <p>
-                  Area: <span className="text-primary">{preview.area ? `${preview.area} cm²` : "needs width"}</span>
-                </p>
-                <p>
-                  Cost/cm: <span className="text-primary">{preview.perCm != null ? inr(preview.perCm, 4) : "—"}</span>
-                </p>
-                <p>
-                  Cost/cm²: <span className="text-primary">{preview.perCm2 != null ? inr(preview.perCm2, 4) : "—"}</span>
-                </p>
-              </div>
+          <FormSection title="How much & what it cost" className="mt-4">
+            <div className={`grid gap-3 ${showWidth ? "md:grid-cols-4" : "md:grid-cols-3"}`}>
+              <Field label={draft.unit === "m" ? "Quantity (this is the length)" : "Quantity"}>
+                <div className="flex gap-2">
+                  <PopInput
+                    type="number"
+                    inputMode="decimal"
+                    placeholder="0"
+                    value={draft.quantity}
+                    onChange={(e) => setAmount("quantity", e.target.value)}
+                  />
+                  <PopSelect value={draft.unit} onChange={(e) => set("unit", e.target.value)} className="w-24 shrink-0">
+                    <option value="m">m</option>
+                    <option value="kg">kg</option>
+                    <option value="pcs">pcs</option>
+                  </PopSelect>
+                </div>
+              </Field>
+              {showWidth && (
+                <Field
+                  label="Width (cm)"
+                  hint={
+                    widthHint ? (
+                      <button
+                        type="button"
+                        onClick={() => set("width_cm", widthHint.width)}
+                        className="font-bold text-primary underline-offset-2 hover:underline"
+                      >
+                        Use {widthHint.width} cm (same as {widthHint.from})
+                      </button>
+                    ) : undefined
+                  }
+                >
+                  <PopInput
+                    type="number"
+                    inputMode="decimal"
+                    placeholder="e.g. 112"
+                    value={draft.width_cm}
+                    onChange={(e) => set("width_cm", e.target.value)}
+                  />
+                </Field>
+              )}
+              <Field label={`Cost ₹ per ${unitWord(draft.unit)}`}>
+                <PopInput
+                  type="number"
+                  inputMode="decimal"
+                  placeholder="₹"
+                  value={draft.cost_per_m}
+                  onChange={(e) => setAmount("cost_per_m", e.target.value)}
+                />
+              </Field>
+              <Field label="Total paid ₹" hint={draft.costLead === "rate" && draft.total_cost ? "worked out for you — type to change" : undefined}>
+                <PopInput
+                  type="number"
+                  inputMode="decimal"
+                  placeholder="₹"
+                  value={draft.total_cost}
+                  onChange={(e) => setAmount("total_cost", e.target.value)}
+                />
+              </Field>
             </div>
-          )}
 
-          <label className="mt-3 inline-flex items-center gap-2 rounded-xl border-[3px] border-foreground bg-lav px-3 py-2 font-display text-sm font-bold shadow-pop-sm">
-            <input
-              type="checkbox"
-              checked={draft.for_stash}
-              onChange={(e) => set("for_stash", e.target.checked)}
-              className="size-4"
-            />
-            Belongs in the Stash stockroom
-          </label>
+            {preview && (
+              <p className="mt-3 rounded-lg bg-secondary/60 px-3 py-2 text-xs font-bold text-secondary-foreground">
+                For the stash: {preview.lengthCm} cm long
+                {preview.area ? ` · ${preview.area.toLocaleString("en-IN")} cm²` : showWidth ? " · add a width for area" : ""}
+                {preview.perCm != null ? ` · ${inr(preview.perCm, 4)}/cm` : ""}
+                {preview.perCm2 != null ? ` · ${inr(preview.perCm2, 4)}/cm²` : ""}
+              </p>
+            )}
+          </FormSection>
 
-          <div className="mt-4 flex gap-2">
+          <FormSection title="Photo & notes" className="mt-4">
+            <div className="grid gap-3 md:grid-cols-[auto_1fr] md:items-start">
+              <div className="flex flex-wrap items-center gap-2">
+                <PopButton type="button" variant="sky" className="px-3 py-1.5 text-xs" onClick={() => setPhotoFor("draft")}>
+                  📸 {draft.image_path ? "Retake photo" : "Take photo"}
+                </PopButton>
+                {draft.image_path && <ChipLike>📸 attached</ChipLike>}
+              </div>
+              <PopInput placeholder="Notes (optional)" value={draft.notes} onChange={(e) => set("notes", e.target.value)} />
+            </div>
+            <label className="mt-3 inline-flex items-center gap-2 text-sm font-bold">
+              <input
+                type="checkbox"
+                checked={draft.for_stash}
+                onChange={(e) => set("for_stash", e.target.checked)}
+                className="size-4 accent-[var(--color-primary)]"
+              />
+              Belongs in the Stash stockroom
+            </label>
+          </FormSection>
+
+          <div className="mt-5 flex gap-2">
             <PopButton onClick={save} disabled={draft.name.trim() === ""}>
               Save
             </PopButton>
@@ -527,10 +667,16 @@ function MaterialCard({
           {m.length_m ? ` · ${m.length_m} m` : ""}
           {m.width_cm ? ` · ${m.width_cm} cm wide` : ""}
         </p>
-        <p>
-          {inr(m.total_cost, 0)}
-          {m.cost_per_m ? ` · ${inr(m.cost_per_m, 2)}/m` : ""}
-        </p>
+        {Number(m.total_cost) > 0 ? (
+          <p>
+            {inr(m.total_cost, 0)}
+            {m.cost_per_m ? ` · ${inr(m.cost_per_m, 2)}/m` : ""}
+          </p>
+        ) : (
+          <button type="button" onClick={onEdit} className="w-fit text-left text-xs font-extrabold text-destructive hover:underline">
+            ⚠️ No cost yet — tap to add
+          </button>
+        )}
         {m.area_cm2 ? (
           <p className="text-xs text-muted-foreground">
             {m.area_cm2} cm² · {inr(m.cost_per_cm2, 4)}/cm²
