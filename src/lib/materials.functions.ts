@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { findLineMaterial, guessMaterialCategory, lineMaterialName } from "@/lib/line-material";
+import { needsRepair, normalizeAmounts } from "@/lib/material-math";
 
 const materialInput = z.object({
   id: z.string().uuid().nullable(),
@@ -37,7 +38,9 @@ export const saveMaterial = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => materialInput.parse(input))
   .handler(async ({ data, context }) => {
-    const { id, ...values } = data;
+    const { id, ...raw } = data;
+    // Quantity in metres is the length; fill a missing total or ₹/m from the other.
+    const values = normalizeAmounts(raw);
     if (id) {
       const { error } = await context.supabase.from("materials").update(values).eq("id", id);
       if (error) throw new Error(error.message);
@@ -50,6 +53,34 @@ export const saveMaterial = createServerFn({ method: "POST" })
       .single();
     if (error) throw new Error(error.message);
     return { id: created!.id };
+  });
+
+// One-off clean-up: fill the length and total of saved materials that are missing them.
+export const repairMaterials = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { data: rows, error } = await context.supabase
+      .from("materials")
+      .select("id, quantity, unit, length_m, cost_per_m, total_cost");
+    if (error) throw new Error(error.message);
+    let fixed = 0;
+    for (const m of rows ?? []) {
+      if (!needsRepair(m)) continue;
+      const v = normalizeAmounts({
+        quantity: Number(m.quantity) || 0,
+        unit: m.unit,
+        length_m: m.length_m != null ? Number(m.length_m) : null,
+        cost_per_m: m.cost_per_m != null ? Number(m.cost_per_m) : null,
+        total_cost: Number(m.total_cost) || 0,
+      });
+      const { error: upErr } = await context.supabase
+        .from("materials")
+        .update({ length_m: v.length_m, cost_per_m: v.cost_per_m, total_cost: v.total_cost })
+        .eq("id", m.id);
+      if (upErr) throw new Error(upErr.message);
+      fixed++;
+    }
+    return { fixed };
   });
 
 export const deleteMaterial = createServerFn({ method: "POST" })
